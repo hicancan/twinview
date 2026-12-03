@@ -1,5 +1,5 @@
 //! Shared renderer on a retained Android Surface, loaded through UniFFI.
-use crate::{file_range::FileRange, window};
+use crate::{file_range::FileRange, walking::{GuideUpdate, Walking}, window};
 use anyhow::{ensure, Context, Result};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -7,9 +7,10 @@ use std::{sync::Mutex, time::Instant};
 use twinview::{
     camera::{BoundsOptions, CameraLimits, CameraModel, CameraPose, CameraTransition, CameraUpdate, TransitionKind, Viewport},
     gpu::Renderer,
-    input::{InputContext, InputController, InputEvent, MapAction},
-    overlay::{FloorInput, RouteInput},
+    input::{InputContext, InputController, InputEvent, Key, MapAction},
+    overlay::{FloorInput, RouteInput, RoutePoint},
     scene::{Camera, Manifest, Scene},
+    walk::WalkFrame,
 };
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -132,6 +133,10 @@ struct State {
     transition: Option<(Instant, CameraTransition)>,
     start: Instant,
     frame_clock_ms: f64,
+    walking: Option<Walking>,
+    last_walk: Option<WalkFrame>,
+    walk_route: Option<Vec<RoutePoint>>,
+    walk_route_json: Option<String>,
 }
 
 impl State {
@@ -150,6 +155,7 @@ impl State {
             routes: None, floor: None, floor_view: Presentation::default(),
             building_view: (1., 0.), pixel_ratio: 1., input: InputController::default(),
             transition: None, start, frame_clock_ms: 0.,
+            walking: None, last_walk: None, walk_route: None, walk_route_json: None,
         })
     }
 
@@ -173,6 +179,10 @@ impl State {
             self.transition = Some((Instant::now(), animation));
         }
         Ok(())
+    }
+
+    fn preserve_interactive_zoom(&self) -> CameraLimits {
+        CameraLimits { max_zoom: self.limits.max_zoom.max(self.pose.zoom), ..self.limits }
     }
 
     fn apply_presentation(&self, view: &mut Attached) -> Result<()> {
@@ -204,22 +214,40 @@ impl State {
             if elapsed >= animation.duration_ms() { self.transition = None; }
         }
         self.frame_clock_ms = self.frame_clock_ms.max(now_ms);
-        let input = self.input.frame(InputContext { viewport: [viewport.width, viewport.height],
-            bearing: self.pose.bearing, first_person_weight: 0. }, self.frame_clock_ms);
-        if input.interrupted { self.transition = None; }
         let model = CameraModel::from_scene(&self.scene)?;
+        let context = if let Some(walking) = &self.walking {
+            walking.context(&model, self.pose, viewport)?
+        } else {
+            InputContext { viewport: [viewport.width, viewport.height],
+                bearing: self.pose.bearing, first_person_weight: 0. }
+        };
+        let input = self.input.frame(context, self.frame_clock_ms);
+        if input.interrupted { self.transition = None; }
         let mut click = None;
-        let mut gesture = false;
-        for op in input.map {
+        let mut gesture = input.walk.ground_tap.is_some()
+            || input.walk.move_axis.iter().any(|x| x.abs() > 0.1)
+            || input.walk.look_degrees.iter().any(|x| x.abs() > 0.01);
+        for op in &input.map {
             match op {
-                MapAction::Click { point, token } => click = Some((point, token)),
-                MapAction::Transform {..} => {
-                    gesture = true;
-                    self.pose = op.apply(&model, &self.pose, viewport, self.limits)?;
-                }
+                MapAction::Click { point, token } => click = Some((*point, *token)),
+                MapAction::Transform {..} => gesture = true,
             }
         }
-        let camera = model.scene_camera(&self.pose, viewport)?;
+        let walking = if let Some(bridge) = &mut self.walking {
+            let step = bridge.step(&model, self.pose, viewport, self.limits, &input,
+                self.frame_clock_ms, self.last_walk.as_ref())?;
+            self.pose = step.frame.pose;
+            Some(step)
+        } else {
+            for op in &input.map {
+                if matches!(op, MapAction::Transform {..}) {
+                    self.pose = op.clone().apply(&model, &self.pose, viewport, self.limits)?;
+                }
+            }
+            None
+        };
+        let camera = if let Some(step) = &walking { step.frame.camera.clone() }
+            else { model.scene_camera(&self.pose, viewport)? };
         let view = self.attached.as_mut().expect("viewport requires a surface");
         let first = !view.presented;
         if !first {
@@ -230,27 +258,46 @@ impl State {
                 }
                 let bytes = self.scene.manifest.chunks[id].span.read(&mut self.pack)?;
                 self.scene.add(id, &bytes)?;
+                if let Some(bridge) = &mut self.walking { bridge.world.refresh_support(&self.scene); }
                 view.gpu.reload(&self.scene);
             }
         }
+        if let Some(step) = &walking {
+            match &step.guide {
+                GuideUpdate::Keep => {}
+                GuideUpdate::Original => view.gpu.set_routes(&self.scene,
+                    self.routes.clone().unwrap_or_else(|| RouteInput { routes: vec![], chosen: 0, style: None }))?,
+                GuideUpdate::Walking(guide) => view.gpu.set_walk_guide(&self.scene, Some(guide),
+                    self.routes.as_ref().and_then(|r| r.style.clone()))?,
+            }
+        }
+        view.gpu.set_walk_presentation(walking.as_ref().map(|w| &w.frame).filter(|f| f.first_person_weight >= 0.5));
         view.gpu.set_route_view(self.pose.zoom as f32, self.pixel_ratio)?;
         let texture_view = target.texture.create_view(&Default::default());
         let draws = view.gpu.draw(&texture_view, &camera, self.solar, self.start.elapsed().as_secs_f32());
         target.present();
         view.presented = true;
         view.gpu.device.poll(wgpu::Maintain::Poll);
+        let walk = walking.as_ref().map(|w| {
+            let frame = &w.frame;
+            serde_json::json!({
+                "support": frame.support, "footM": frame.foot_m, "eyeOverSupportM": frame.eye_over_support_m,
+                "firstPersonWeight": frame.first_person_weight, "progress": frame.progress
+            })
+        });
         let packet = serde_json::json!({"gesture":gesture,"interrupted":input.interrupted,"click":click,
-            "roomHeight":view.gpu.floor_room_height()});
+            "roomHeight":view.gpu.floor_room_height(), "walk":walk});
         let result = PresentedFrame {
             first, adapter: view.gpu.adapter_name.clone(),
             width: camera.width, height: camera.height, draws,
             eager_wire_bytes: self.scene.manifest.eager.length,
             elapsed_ms: self.start.elapsed().as_secs_f64() * 1000.0,
             more_visible: !self.scene.visible(&camera).is_empty(),
-            moving: input.active || self.transition.is_some(),
+            moving: input.active || input.pending || self.transition.is_some() || walking.as_ref().is_some_and(|w| w.moving),
             pose: serde_json::to_string(&self.pose)?, input: packet.to_string(),
         };
         self.last = Some(camera);
+        self.last_walk = walking.map(|step| step.frame);
         Ok(Some(result))
     }
 }
@@ -290,6 +337,8 @@ impl TwinRenderer {
         let mut state = self.state()?;
         state.attached = None;
         state.last = None;
+        state.last_walk = None;
+        if let Some(walking) = &mut state.walking { walking.new_surface(); }
         state.pixel_ratio = pixel_ratio;
         let mut next = Attached::new(window, &state.scene, width, height)?;
         state.apply_presentation(&mut next)?;
@@ -300,6 +349,7 @@ impl TwinRenderer {
     pub fn resize(&self, width: u32, height: u32) -> std::result::Result<(), TwinRenderError> {
         let mut state = self.state()?;
         state.last = None;
+        state.last_walk = None;
         if let Some(view) = &mut state.attached { view.resize(width, height)?; }
         Ok(())
     }
@@ -308,6 +358,8 @@ impl TwinRenderer {
         let mut state = self.state()?;
         state.attached = None;
         state.last = None;
+        state.last_walk = None;
+        if let Some(walking) = &mut state.walking { walking.new_surface(); }
         state.transition = None;
         state.input.reset();
         Ok(())
@@ -325,10 +377,44 @@ impl TwinRenderer {
         Ok(())
     }
 
+    /// Install the three canonical artifacts from the same package as the scene.
+    pub fn configure_walking(&self, entities: String, model: String, graph: String) -> std::result::Result<(), TwinRenderError> {
+        let mut s = self.state()?;
+        let mut walking = Walking::from_artifacts(&s.scene, &entities, &model, &graph)?;
+        walking.stage_route(s.walk_route.clone());
+        s.walking = Some(walking);
+        s.last_walk = None;
+        Ok(())
+    }
+
+    pub fn set_walking_route(&self, json: String) -> std::result::Result<(), TwinRenderError> {
+        let mut s = self.state()?;
+        if s.walk_route_json.as_ref() != Some(&json) {
+            let points: Option<Vec<RoutePoint>> = serde_json::from_str(&json).context("decode selected walking route")?;
+            if points.as_ref().is_some_and(|p| !(2..=12_288).contains(&p.len())) {
+                return Err(anyhow::anyhow!("invalid Android walking route").into());
+            }
+            if let Some(walking) = &mut s.walking { walking.stage_route(points.clone()); }
+            s.walk_route = points;
+            s.walk_route_json = Some(json);
+        }
+        Ok(())
+    }
+
+    /// An existing floor control issues the same one-shot edge as a keyboard.
+    pub fn step_walking_floor(&self, up: bool, now_ms: f64) -> std::result::Result<(), TwinRenderError> {
+        let mut s = self.state()?;
+        let key = if up { Key::PageUp } else { Key::PageDown };
+        let time = now_ms.max(s.frame_clock_ms);
+        for pressed in [true, false] { s.input.push(InputEvent::Key { key, pressed }, time); }
+        Ok(())
+    }
+
     pub fn adjust(&self, json: String, duration: f64, curve: f64, fly: bool) -> std::result::Result<(), TwinRenderError> {
         let update: CameraUpdate = serde_json::from_str(&json).context("decode camera update")?;
         let mut s = self.state()?;
-        let next = s.pose.updated(update, s.limits)?;
+        let limits = if update.zoom.is_some() { s.limits } else { s.preserve_interactive_zoom() };
+        let next = s.pose.updated(update, limits)?;
         Ok(s.set_pose(next, duration, curve, fly)?)
     }
 
@@ -354,7 +440,7 @@ impl TwinRenderer {
     pub fn steer(&self, turn: f64, lean: f64, max_pitch: f64, duration: f64) -> std::result::Result<(), TwinRenderError> {
         let mut s = self.state()?;
         let next = s.pose.updated(CameraUpdate { bearing: Some(s.pose.bearing+turn),
-            pitch: Some((s.pose.pitch+lean).min(max_pitch)), ..Default::default() }, s.limits)?;
+            pitch: Some((s.pose.pitch+lean).min(max_pitch)), ..Default::default() }, s.preserve_interactive_zoom())?;
         Ok(s.set_pose(next, duration, 1.42, false)?)
     }
 
@@ -391,8 +477,12 @@ impl TwinRenderer {
         let r = radius.clamp(0.,32.);
         let result = [[0.,0.],[-r,0.],[r,0.],[0.,-r],[0.,r]].into_iter().find_map(|[dx,dy]| {
             let a=(x+dx)/viewport.width;let b=(y+dy)/viewport.height;
-            ((0. ..=1.).contains(&a)&&(0. ..=1.).contains(&b)).then(||
-                v.gpu.pick_overlay_entity(&s.scene,camera,a as f32,b as f32)).flatten()
+            if !(0. ..=1.).contains(&a) || !(0. ..=1.).contains(&b) { return None; }
+            if let (Some(walking), Some(frame)) = (&s.walking, &s.last_walk) {
+                v.gpu.pick_walk_entity(&s.scene, &walking.world, frame, a as f32, b as f32)
+            } else {
+                v.gpu.pick_overlay_entity(&s.scene,camera,a as f32,b as f32)
+            }
         }).map(|hit| Hit{building:hit.building,room:hit.room});
         Ok(serde_json::to_string(&result).context("encode picked entity")?)
     }
@@ -416,8 +506,9 @@ impl TwinRenderer {
     pub fn set_routes(&self, json: String) -> std::result::Result<(), TwinRenderError> {
         let input: RouteInput = serde_json::from_str(&json).context("decode route overlays")?;
         let mut s=self.state()?;
-        let State {scene,attached,routes,..} = &mut *s;
+        let State {scene,attached,routes,walking,..} = &mut *s;
         if let Some(view)=attached { view.gpu.set_routes(scene,input.clone())?; }
+        if let Some(walking) = walking { walking.invalidate_guide(); }
         *routes=Some(input);
         Ok(())
     }

@@ -4,5 +4,7 @@ mod file_range;
 mod surface;
 #[cfg(target_os = "android")]
 mod window;
+#[cfg(any(target_os = "android", test))]
+mod walking;
 
 uniffi::setup_scaffolding!();
