@@ -6,7 +6,9 @@ import {bindCameraInput} from './camera-input.mjs';
 const raf = () => new Promise(resolve => requestAnimationFrame(resolve));
 const inUse = new WeakSet();
 const requestModule = async name => {
-  const wasm = await import(`./pkg/${name}/twinview.js`);
+  const wasm = await (name === 'dual'
+    ? import('./pkg/dual/twinview.js')
+    : import('./pkg/webgpu-only/twinview.js'));
   await wasm.default();
   return wasm;
 };
