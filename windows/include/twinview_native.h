@@ -49,6 +49,14 @@ int32_t twinview_native_pick(TwinviewNativeSession *, float x, float y, uint32_t
 int32_t twinview_native_stats(TwinviewNativeSession *, TwinviewNativeFrameStats *);
 
 /* UTF-8, NUL-terminated. A null destination queries the required capacity. */
+/* Typed UTF-8 map commands and queries share the panel thread and logical pixel space.
+ * Queries return required UTF-8 bytes including a terminal NUL, or zero on failure. */
+int32_t twinview_native_map_command(TwinviewNativeSession *session, const uint8_t *json, size_t length);
+size_t twinview_native_map_query(TwinviewNativeSession *session, const uint8_t *json, size_t length,
+                                uint8_t *output, size_t capacity);
+/* Opt-in diagnostic: redraw the current viewport only (no WinUI chrome). A null/short
+ * destination returns the byte capacity without a readback. Pixels are top-down BGRA8. */
+size_t twinview_native_capture_bgra(TwinviewNativeSession *, uint8_t *out, size_t capacity);
 size_t twinview_native_adapter(TwinviewNativeSession *, uint8_t *out, size_t capacity);
 size_t twinview_native_last_error(uint8_t *out, size_t capacity);
 

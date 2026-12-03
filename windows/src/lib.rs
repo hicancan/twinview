@@ -1,7 +1,9 @@
 //! WinUI owns the control and its thread; the desktop kernel owns the DX12
 //! surface, shared scene and progressively loaded GPU resources.
 #![cfg(target_os = "windows")]
+mod interactive;
 mod panel;
+mod proof;
 
 use anyhow::{ensure, Context, Result};
 use glam::Vec3;
@@ -75,6 +77,8 @@ pub struct Session {
     frames: u64,
     draws: u32,
     chunks: u32,
+    scale: [f32; 2],
+    map_state: Option<interactive::MapState>,
 }
 
 fn panic_text(value: Box<dyn Any + Send>) -> String {
@@ -171,6 +175,8 @@ impl Session {
             frames: 0,
             draws: 0,
             chunks: 0,
+            scale,
+            map_state: None,
         })
     }
 
@@ -193,7 +199,9 @@ impl Session {
             self.camera.width = width;
             self.camera.height = height;
         }
-        self.panel.set_scale(scale)
+        self.panel.set_scale(scale)?;
+        self.scale = scale;
+        Ok(())
     }
 
     fn stream_one(&mut self) -> Result<()> {
@@ -212,6 +220,7 @@ impl Session {
     }
 
     fn draw(&mut self) -> Result<i32> {
+        self.advance_map()?;
         let frame = match self.surface.get_current_texture() {
             Ok(frame) => frame,
             Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
@@ -309,6 +318,7 @@ pub unsafe extern "C" fn twinview_native_set_view(handle: *mut Session, view: *c
         let v = view.as_ref().context("missing view")?;
         let s = Session::from_handle(handle)?;
         s.camera = v.camera(s.config.width, s.config.height)?;
+        s.map_state = None;
         Ok(0)
     })
 }
