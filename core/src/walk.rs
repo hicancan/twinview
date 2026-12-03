@@ -1,9 +1,11 @@
 //! Shared continuous-height walking camera and authored route execution.
 mod geometry;
 mod release;
+mod start;
 mod world;
 
 pub use geometry::WalkPolygon;
+pub use start::{PreparedWalkStart, WalkStart};
 pub use world::{
     FloorKey, PassageKind, RoomDoor, WalkConnection, WalkCore, WalkFloor, WalkSite, WalkSurface,
     WalkTarget, WalkWorld,
@@ -287,12 +289,22 @@ impl WalkController {
         route: Vec<RoutePoint>,
     ) -> Result<()> {
         ensure!(
-            (2..=12_288).contains(&route.len()),
-            "invalid walking path length"
-        );
-        ensure!(
             self.transit.is_none(),
             "finish the current physical passage before replacing the route"
+        );
+        let waypoints = Self::bind_route(world, model, route)?;
+        self.set_follow_path(waypoints);
+        Ok(())
+    }
+
+    fn bind_route(
+        world: &WalkWorld,
+        model: &CameraModel<'_>,
+        route: Vec<RoutePoint>,
+    ) -> Result<Vec<Waypoint>> {
+        ensure!(
+            (2..=12_288).contains(&route.len()),
+            "invalid walking path length"
         );
         let mut waypoints = Vec::with_capacity(route.len());
         for point in route {
@@ -347,13 +359,16 @@ impl WalkController {
                 );
             }
         }
+        Ok(waypoints)
+    }
+
+    fn set_follow_path(&mut self, waypoints: Vec<Waypoint>) {
         self.path = Some(Path {
             waypoints,
             next: 0,
             failed_for_s: 0.,
         });
         self.progress = WalkProgress::Walking;
-        Ok(())
     }
 
     fn link(world: &WalkWorld, a: &Waypoint, b: &Waypoint) -> Option<Connector> {
@@ -893,6 +908,17 @@ impl WalkController {
         viewport: Viewport,
         foot: Option<Foot>,
     ) -> Result<Camera> {
+        self.camera_with_support(model, pose, viewport, foot, self.visual_support_z)
+    }
+
+    fn camera_with_support(
+        &self,
+        model: &CameraModel<'_>,
+        pose: CameraPose,
+        viewport: Viewport,
+        foot: Option<Foot>,
+        visual_support_z: Option<f64>,
+    ) -> Result<Camera> {
         let mut view = model.scene_camera(&pose, viewport)?;
         let origin = DVec3::from_array(view.position.map(f64::from));
         let height = self.height(model, &view, pose);
@@ -911,7 +937,7 @@ impl WalkController {
             }
             return Ok(view);
         };
-        let surface = self.visual_support_z.unwrap_or(foot.position.z);
+        let surface = visual_support_z.unwrap_or(foot.position.z);
         let w = first_person_weight_from_height(
             height,
             self.settings.eye_height_m,

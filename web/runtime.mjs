@@ -102,6 +102,12 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
     const intent = walkInput ?? emptyIntent;
     walkInput = null;
     const {limits,...view} = camera.walkingView(measure());
+    if (camera.hasWalkMotion()) {
+      // Rendering a sample never feeds an intermediate position to the body.
+      walking.camera=viewer.preview_walk_start(JSON.stringify(view));
+      sceneJSON=null;
+      return null;
+    }
     const result = JSON.parse(viewer.step_walk(JSON.stringify({
       view, limits, input:intent, elapsedS: before == null ? 0 : Math.max(0,(now-before)/1000),
     })));
@@ -240,6 +246,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       if (sources === null) {
         if (walking) viewer.clear_walk();
         walking=null; walkInput=null; sceneJSON=null;
+        camera.cancelWalkMotion();
         return null;
       }
       if (!sources || typeof sources !== 'object' || Array.isArray(sources)) throw new TypeError('expected published campus walking data');
@@ -249,6 +256,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
         JSON.stringify({settings:sources.settings,doors:sources.doors,start:sources.start}),
       ));
       walking={clock:null,camera:null,last:null};
+      camera.cancelWalkMotion();
       if (sources.start) camera.api.jumpTo({center:sources.start.position});
       walkInput=null; sceneJSON=null;
       return Object.freeze(result);
@@ -256,6 +264,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
     walkTo(target) {
       verify();
       if (!walking) throw Error('No authored walking world');
+      if (camera.hasWalkMotion()) return false;
       const value = Array.isArray(target) ? {position:target} : target;
       const accepted=viewer.walk_to(encoded(value,'walking target'));
       if (accepted) routesActive=true;
@@ -265,11 +274,52 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       verify();
       if (!walking) throw Error('No authored walking world');
       if (!Array.isArray(route)) throw new TypeError('expected a Wayfind route path');
+      if (camera.hasWalkMotion()) throw Error('Finish or cancel the route start before following');
       viewer.follow_route(JSON.stringify(route),JSON.stringify(style ?? null));
       routesActive=true;
     },
+    async startFollowing(route, animation = {}, style) {
+      verify();
+      if (!walking) throw Error('No authored walking world');
+      if (!Array.isArray(route)) throw new TypeError('expected a Wayfind route path');
+      if (!animation || typeof animation !== 'object' || Array.isArray(animation) ||
+          Object.hasOwn(animation,'center') || Object.hasOwn(animation,'curve')) {
+        throw new TypeError('route-start camera animation must not set center or curve');
+      }
+      camera.cancelWalkMotion();
+      verify();
+      const owner = walking;
+      if (!owner) throw Error('No authored walking world');
+      const info = JSON.parse(viewer.plan_walk_start(JSON.stringify(route),JSON.stringify(style ?? null)));
+      if (info === null) return null;
+      return new Promise((resolve,reject)=>{
+        const cancel = () => {
+          if (!dead && walking === owner) viewer.cancel_walk_start();
+          resolve(null);
+        };
+        try {
+          camera.startWalkMotion({...animation,center:info.position},{
+            cancel,
+            finish(pose) {
+              if (dead || walking !== owner) { resolve(null); return false; }
+              try {
+                const {limits,...view} = camera.walkingView(measure());
+                const accepted = viewer.finish_walk_start(JSON.stringify({...view,pose}));
+                if (accepted) routesActive=true;
+                resolve(accepted ? info : null);
+                return accepted;
+              } catch(e) { reject(e); return false; }
+            },
+          });
+        } catch(e) {
+          if (!dead && walking === owner) viewer.cancel_walk_start();
+          reject(e);
+        }
+      });
+    },
     stopWalking() {
       verify();
+      camera.cancelWalkMotion();
       if (walking) viewer.stop_walking();
     },
     getWalkState() { verify(); return walking?.last ?? null; },

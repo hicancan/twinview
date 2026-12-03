@@ -165,6 +165,15 @@ export interface WalkTarget {
 }
 export type WalkSurface = {readonly kind: 'outdoors'} |
   {readonly kind: 'floor'; readonly level: number; readonly building: EntityId};
+/** An explicit safe route start, in WGS84 and the scene's vertical datum. */
+export interface WalkStart {
+  readonly requested: LngLat;
+  readonly position: LngLat;
+  readonly heightM: number;
+  readonly support: WalkSurface;
+  readonly offsetM: number;
+}
+export type WalkStartAnimation = Omit<CameraAnimation, 'center' | 'curve'>;
 export interface WalkSettings {
   eyeHeightM?: number;
   mapHeightM?: number;
@@ -258,8 +267,15 @@ export interface Twinview {
   setWalkWorld(sources: null): null;
   /** Return false if a direct walk would cross a wall or unsupported surface. */
   walkTo(target: WalkTarget | LngLat): boolean;
-  /** Follow an existing Wayfind path and reuse the route overlay's paint. */
+  /** Follow from the existing physical position; never relocate to the route origin. */
   follow(path: readonly RoutePoint[], style?: RouteStyle): void;
+  /**
+   * Explicitly ease to the nearest verified stance on the original starting layer,
+   * then follow the unmodified Wayfind path. Supply a near-ground zoom/pitch.
+   * Resolves to null if no safe landing exists, a passage is active, or interrupted.
+   * Calling follow() alone never performs this relocation.
+   */
+  startFollowing(path: readonly RoutePoint[], animation?: WalkStartAnimation, style?: RouteStyle): Promise<WalkStart | null>;
   stopWalking(): void;
   getWalkState(): WalkState | null;
   onWalk(callback: (state: WalkState) => void): () => void;

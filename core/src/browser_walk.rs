@@ -5,8 +5,8 @@ use crate::{
     input::InputFrame,
     overlay::{RoutePoint, RouteStyle},
     walk::{
-        FloorKey, RoomDoor, WalkController, WalkFrame, WalkSettings, WalkSurface, WalkTarget,
-        WalkWorld,
+        FloorKey, PreparedWalkStart, RoomDoor, WalkController, WalkFrame, WalkSettings,
+        WalkSurface, WalkTarget, WalkWorld,
     },
 };
 use serde::Deserialize;
@@ -15,9 +15,15 @@ use wasm_bindgen::prelude::*;
 pub(super) struct WalkingHost {
     pub world: WalkWorld,
     controller: WalkController,
+    start: Option<BrowserWalkStart>,
     pub pending: Option<WalkFrame>,
     pub presented: Option<WalkFrame>,
     pub owns_guide: bool,
+}
+
+struct BrowserWalkStart {
+    prepared: PreparedWalkStart,
+    style: Option<RouteStyle>,
 }
 
 #[derive(Deserialize)]
@@ -121,6 +127,7 @@ impl Viewer {
         self.walking = Some(WalkingHost {
             world,
             controller,
+            start: None,
             pending: None,
             presented: None,
             owns_guide: false,
@@ -225,6 +232,84 @@ impl Viewer {
             .map_err(err)?;
         walk.owns_guide = guide.is_some();
         Ok(())
+    }
+
+    pub fn plan_walk_start(&mut self, route: &str, style: &str) -> Result<String, JsValue> {
+        let route: Vec<RoutePoint> = parse(route)?;
+        let style: Option<RouteStyle> = parse(style)?;
+        let walk = self
+            .walking
+            .as_mut()
+            .ok_or_else(|| err("no authored walking world"))?;
+        let model = CameraModel::from_scene(&self.scene).map_err(err)?;
+        let prepared = walk
+            .controller
+            .prepare_following(&walk.world, &model, route)
+            .map_err(err)?;
+        let result =
+            serde_json::to_string(&prepared.as_ref().map(PreparedWalkStart::start)).map_err(err)?;
+        walk.start = prepared.map(|prepared| BrowserWalkStart { prepared, style });
+        Ok(result)
+    }
+
+    pub fn preview_walk_start(&self, request: &str) -> Result<String, JsValue> {
+        let view: View = parse(request)?;
+        let walk = self
+            .walking
+            .as_ref()
+            .ok_or_else(|| err("no authored walking world"))?;
+        let start = walk
+            .start
+            .as_ref()
+            .ok_or_else(|| err("no pending route start"))?;
+        let model = CameraModel::from_scene(&self.scene).map_err(err)?;
+        let camera = walk
+            .controller
+            .preview_following(
+                &start.prepared,
+                &walk.world,
+                &model,
+                view.pose,
+                view.viewport(),
+            )
+            .map_err(err)?;
+        serde_json::to_string(&camera).map_err(err)
+    }
+
+    pub fn finish_walk_start(&mut self, request: &str) -> Result<bool, JsValue> {
+        let view: View = parse(request)?;
+        let walk = self
+            .walking
+            .as_mut()
+            .ok_or_else(|| err("no authored walking world"))?;
+        let Some(BrowserWalkStart { prepared, style }) = walk.start.take() else {
+            return Ok(false);
+        };
+        let model = CameraModel::from_scene(&self.scene).map_err(err)?;
+        let landed = walk
+            .controller
+            .land_following_with(
+                prepared,
+                &walk.world,
+                &model,
+                view.pose,
+                view.viewport(),
+                |guide| {
+                    self.renderer
+                        .set_walk_guide(&self.scene, Some(&guide), style)
+                },
+            )
+            .map_err(err)?;
+        if landed {
+            walk.owns_guide = true;
+        }
+        Ok(landed)
+    }
+
+    pub fn cancel_walk_start(&mut self) {
+        if let Some(walk) = self.walking.as_mut() {
+            walk.start = None;
+        }
     }
 
     pub fn stop_walking(&mut self) -> Result<(), JsValue> {

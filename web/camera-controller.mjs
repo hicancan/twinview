@@ -80,10 +80,15 @@ export function createCameraController({initial, camera, cameraLimits, viewer, v
     moving = false;
     emit('moveend',{camera:copy(current)});
   }
-  function endMotion() {
+  function endMotion(complete = false, restore = true) {
     const prior = motion;
     motion = null;
     prior?.sampler.free();
+    if (!prior?.walkStart) return true;
+    if (complete && prior.walkStart.finish(prior.target)) return true;
+    if (!complete) prior.walkStart.cancel();
+    if (restore) apply(prior.from);
+    return false;
   }
   function interrupt() {
     if (motion) {
@@ -101,26 +106,29 @@ export function createCameraController({initial, camera, cameraLimits, viewer, v
     apply(to);
     ended();
   }
-  function start(update, fly) {
+  function start(update, fly, walkStart = null) {
     const target = updated(current,update,limits);
     const duration = update.duration === undefined ? undefined : finite(update.duration,'duration');
     const curve = update.curve === undefined ? 1.42 : finite(update.curve,'curve');
     if (duration < 0 || curve <= 0) throw new RangeError('duration must be nonnegative and curve positive');
     if (update.essential !== undefined && typeof update.essential !== 'boolean') throw new TypeError('essential must be a boolean');
     stop();
-    if (same(current,target)) return;
-    if (duration === 0 || (!update.essential && reducedMotion())) {
-      apply(target); ended(); return;
+    const from = current;
+    const finishNow = () => {
+      if (!walkStart || walkStart.finish(target)) { apply(target); ended(); }
+    };
+    if (same(current,target) || duration === 0 || (!update.essential && reducedMotion())) {
+      finishNow(); return;
     }
     const sampler = viewer.map_motion(JSON.stringify({
-      from:current,to:target,duration,curve,fly,...viewport(size()),
+      from,to:target,duration,curve,fly,...viewport(size()),
     }));
     const ms = sampler.duration_ms();
     if (ms === 0) {
       sampler.free();
-      apply(target); ended(); return;
+      finishNow(); return;
     }
-    motion = {sampler, ms, target, since:now()};
+    motion = {sampler, ms, from, target, since:now(), walkStart};
   }
   function adjusted(update, before, after) {
     let to = updated(current,update,limits);
@@ -204,6 +212,9 @@ export function createCameraController({initial, camera, cameraLimits, viewer, v
     walkingView({cssW:width,cssH:height,pxW:renderWidth,pxH:renderHeight}) {
       return {pose:current,limits,width,height,renderWidth,renderHeight};
     },
+    startWalkMotion(update, lifecycle) { start(update,false,lifecycle); },
+    hasWalkMotion() { return !!motion?.walkStart; },
+    cancelWalkMotion() { if (motion?.walkStart) interrupt(); },
     adoptWalk(next, active) {
       apply(updated({...current,padding:undefined},next,limits),'walking');
       if (!active && !motion) ended();
@@ -224,9 +235,15 @@ export function createCameraController({initial, camera, cameraLimits, viewer, v
       if (active) {
         const elapsed = time - active.since;
         if (elapsed >= active.ms) {
-          endMotion();
-          apply(active.target);
+          // At the last sample, allow already queued gestures to cancel an
+          // explicit route start before the physical landing is committed.
+          if (active.walkStart) {
+            input?.tick(time);
+            if (motion !== active) return;
+          }
+          if (endMotion(true)) apply(active.target);
           if (!motion) ended();
+          if (active.walkStart) return;
         } else {
           const sampled = JSON.parse(active.sampler.at(Math.max(0,elapsed)));
           apply(updated({...current,padding:undefined},sampled,limits));
@@ -235,7 +252,7 @@ export function createCameraController({initial, camera, cameraLimits, viewer, v
       input?.tick(time);
     },
     dispose() {
-      endMotion();
+      endMotion(false,false);
       input?.dispose();
       for (const callbacks of Object.values(listeners)) callbacks.clear();
     },

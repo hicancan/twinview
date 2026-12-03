@@ -26,7 +26,7 @@ scene.onWalk(({support, progress}) => {
   // There is no invented floor or user-interface element in the walking engine.
 });
 scene.walkTo(destination); // false if not a direct, continuously supported walk
-scene.follow(route.path);  // the existing Wayfind path; route solving is not duplicated
+scene.follow(route.path);  // existing Wayfind path from the current physical foot
 ```
 
 The publication fields used by walking are:
@@ -48,6 +48,32 @@ The publication fields used by walking are:
   floor without any graph nodes is not a walking floor; a graph floor
   missing its model geometry is rejected. Invalid IDs, inconsistent levels
   or heights, and missing room geometry cannot open walking support.
+
+To reposition and follow as one explicit user action, use this instead of
+calling `follow` from a camera `moveend` callback:
+
+```ts
+const stance = await scene.startFollowing(route.path, {
+  zoom: 24, pitch: 85, bearing: scene.getBearing(), duration: 1400,
+}, style);
+```
+
+Choose a near-ground zoom/pitch for your viewport and camera limits. The
+existing route sets the required starting layer. An exact standable origin
+wins; for an obstructed contact, the engine looks for the first valid
+position on the original same-layer segment within 0.36 m at default
+settings. An immediate typed door, stair, or lift may use its verified
+entry stance. The search uses the ordinary body clearance and grade, does
+not cross a wall or choose another layer, and never modifies the guide.
+
+Camera samples during the ease are previews, not physical steps. The engine
+checks the destination again before committing the foot and starting the path.
+The result reports requested and chosen WGS84 positions, scene-datum height,
+support and `offsetM`. Unsupported or canceled starts resolve to `null`;
+this also covers a passage already in progress. Invalid input rejects the
+promise. A successful landing is not an arrival: the existing `onWalk`
+state still reports later obstacles and arrival. Ordinary `follow` never
+relocates, and `stopWalking()` also cancels a pending explicit start.
 
 Walk on supported scenes only. A direct target defaults to the active surface;
 to name another storey explicitly, supply both its canonical building and
@@ -102,7 +128,7 @@ model to display. Nothing in the shared kernel draws a joystick or app control.
 cargo test --locked --test walk
 WALK_TWIN_DIR=/path/to/twin WALK_SPACE_DIR=/path/to/space \
   cargo test --locked --test walk compiled_artifacts -- --ignored --nocapture
-node --test tests/walk-runtime.mjs tests/camera-runtime.mjs tests/input-adapter.mjs tests/runtime.mjs
+node --test tests/walk-runtime.mjs tests/camera-runtime.mjs tests/input-adapter.mjs tests/runtime.mjs tests/walk-start-runtime.mjs
 python build-web.py --variant dual --library-only --out /path/to/sdk
 node tests/walk-browser.mjs CHROME /path/to/sdk /path/to/twin /path/to/space /path/to/receipt WebGL2 WebGPU
 ```

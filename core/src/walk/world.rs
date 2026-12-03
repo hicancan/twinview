@@ -360,6 +360,56 @@ impl WalkWorld {
         })
     }
 
+    // Validate the line of the published contact towards the chosen stance
+    // without pretending the contact itself has room for a body. A physical
+    // candidate and its subsequent join still use the ordinary full radius.
+    pub(super) fn shares_origin_side(
+        &self,
+        from: Foot,
+        origin: DVec2,
+        max_slope: f64,
+        step_m: f64,
+    ) -> bool {
+        const GUIDE_ROUNDING_M: f64 = 0.0015;
+        let delta = origin - from.xy();
+        let distance = delta.length();
+        // Coordinates on the line itself may coincide with an exact shell
+        // edge (or its last millimetre of rounding projection).
+        let end = from.xy() + delta * (1. - (GUIDE_ROUNDING_M / distance).min(1.));
+        if !self.region(from.layer).clear_origin_line(from.xy(), end) {
+            return false;
+        }
+        if from.layer != 0 {
+            return true;
+        }
+        let count = (from.xy().distance(end) / 0.01).ceil() as usize;
+        let mut previous = from.position;
+        for i in 1..=count {
+            let point = from.xy().lerp(end, i as f64 / count as f64);
+            let Some(z) = self.support(from.layer, point, 0., Some(previous.z)) else {
+                return false;
+            };
+            if !self.permitted_rise(previous, point, z, max_slope, step_m) {
+                return false;
+            }
+            previous = point.extend(z);
+        }
+        true
+    }
+
+    fn permitted_rise(
+        &self,
+        from: DVec3,
+        to: DVec2,
+        z: f64,
+        max_slope: f64,
+        step_m: f64,
+    ) -> bool {
+        let rise = (z - from.z).abs();
+        let limit = max_slope * to.distance(from.truncate()) + 0.0018;
+        rise <= limit || (rise <= step_m && self.step_zone(to))
+    }
+
     /// One small movement substep. The centre cannot tunnel through a wall
     /// even if its endpoint is legal; grading checks never invent missing terrain.
     pub(crate) fn move_foot(
@@ -377,14 +427,11 @@ impl WalkWorld {
         }
         let sample = |p: DVec2| {
             let z = self.support(from.layer, p, radius, Some(from.position.z))?;
-            let rise = (z - from.position.z).abs();
-            let limit = max_slope * p.distance(start) + 0.0018;
-            (from.layer != 0 || rise <= limit || (rise <= step_m && self.step_zone(p))).then_some(
-                Foot {
+            (from.layer != 0 || self.permitted_rise(from.position, p, z, max_slope, step_m))
+                .then_some(Foot {
                     layer: from.layer,
                     position: p.extend(z),
-                },
-            )
+                })
         };
         if let Some(next) = sample(end) {
             return next;

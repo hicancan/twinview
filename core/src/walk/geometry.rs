@@ -245,6 +245,22 @@ impl Region {
             .fold(f64::INFINITY, f64::min)
             .sqrt()
     }
+    // No boundary crossing, even if both endpoints are on clear terrain.
+    // This tests the guide's mathematical centreline, not a moving body.
+    pub fn clear_origin_line(&self, start: DVec2, end: DVec2) -> bool {
+        let span = Bounds::from(start, end);
+        self.clear(start, 0.)
+            && self.clear(end, 0.)
+            && !self
+                .allowed
+                .iter()
+                .flatten()
+                .chain(&self.solids)
+                .filter(|shape| shape.bounds.sees(span))
+                .flat_map(|shape| shape.rings.iter().flatten())
+                .any(|edge| edge.hit(start, end - start, 0.).is_some())
+    }
+
     pub fn clamp_contact(&self, start: DVec2, motion: DVec2, radius: f64) -> DVec2 {
         let mut p = start;
         let mut remaining = motion;
