@@ -909,11 +909,84 @@ impl Scene {
                 || (!hidden_now && old.vertex_code(inst) != self.appearance.vertex_code(inst))
         })
     }
+    fn route_mesh<'a>(&'a self, section: &'a Section, instance: &Instance, eager: bool) -> Option<&'a Mesh> {
+        if instance.building != NO_ID || instance.room != NO_ID || instance.coarse || instance.context {
+            return None;
+        }
+        let p = self.manifest.palette.count;
+        let mesh = if instance.mesh < p {
+            self.palette.as_ref()?.get(instance.mesh)?
+        } else {
+            section.meshes.get(instance.mesh - p)?
+        };
+        let kind = self.manifest.materials[mesh.verts.first()?.material as usize].pattern.kind.as_str();
+        // Eager data contains the authored ground; exclude the lake surface
+        // itself. Streamed data can contain a traversable roadway above it.
+        let walkable = if eager { kind != "water" } else { matches!(kind, "asphalt" | "paving") };
+        walkable.then_some(mesh)
+    }
+
+    pub(crate) fn overlay_walk_tiles(&self, b: [f64; 4]) -> Vec<usize> {
+        self.sections.iter().filter_map(|(&id, section)| {
+            let p = self.manifest.chunks[id].bounds.map(f64::from);
+            let intersects = p[0] <= b[2] && p[2] >= b[0] && p[1] <= b[3] && p[3] >= b[1];
+            (intersects && section.instances.iter().any(|i| self.route_mesh(section, i, false).is_some()))
+                .then_some(id)
+        }).collect()
+    }
+
+    /// Route-only support faces, including loaded bridge decks without
+    /// changing the eager camera terrain, height datum or pack contract.
+    pub(crate) fn overlay_walk_surface(&self, b: [f64; 4], tiles: &[usize]) -> Terrain {
+        Terrain::from_triangles(std::iter::once((&self.eager, true))
+            .chain(tiles.iter().filter_map(|i| self.sections.get(i).map(|s| (s, false))))
+            .flat_map(|(section, eager)| section.instances.iter().filter_map(move |i| {
+                self.route_mesh(section, i, eager).map(|mesh| (i,mesh))
+            }))
+            .flat_map(|(i,mesh)| mesh.idx.chunks_exact(3).filter_map(move |t| {
+                let [a,b0,c] = [t[0],t[1],t[2]]
+                    .map(|n| i.q * Vec3::from_array(mesh.verts[n as usize].position) + i.pos);
+                let min = a.min(b0).min(c);
+                let max = a.max(b0).max(c);
+                if f64::from(min.x) > b[2] || f64::from(max.x) < b[0]
+                    || f64::from(min.y) > b[3] || f64::from(max.y) < b[1]
+                    || (b0-a).cross(c-a).z.abs() < 1e-8 {
+                    return None;
+                }
+                Some([a.to_array(),b0.to_array(),c.to_array()])
+            })))
+    }
+
+    pub(crate) fn overlay_origin(&self) -> Result<[f64; 2]> {
+        self.manifest.origin_easting_northing
+            .filter(|v| v.iter().all(|x| x.is_finite()))
+            .context("overlay requires the authored UTM origin")
+    }
+
+    pub(crate) fn overlay_building_range(&self, building: u16) -> Option<(f32, f32)> {
+        let instance = self.eager.instances.iter().find(|v| v.coarse && !v.context && v.building == building)?;
+        let mesh = self.eager.meshes.get(instance.mesh.checked_sub(self.manifest.palette.count)?)?;
+        let height = mesh.verts.iter()
+            .map(|v| (instance.q * Vec3::from_array(v.position)).z)
+            .reduce(f32::max)?;
+        Some((instance.pos.z, height))
+    }
+
+    /// Common campus-local Z underneath a building's canonical body.
+    pub fn building_base_height(&self, building: &str) -> Option<f32> {
+        let index = self.manifest.buildings.iter().position(|b| b == building)?;
+        self.overlay_building_range(u16::try_from(index).ok()?).map(|(base, _)| base)
+    }
+
+    pub(crate) fn has_overlay_building(&self, id: usize, building: u16) -> bool {
+        self.sections.get(&id).is_some_and(|s| s.instances.iter().any(|i| i.building == building))
+    }
+
     pub fn bake(&self) -> Geometry {
         let mut g = Geometry::default();
-        self.append(&self.eager, true, false, &mut g);
+        self.append(&self.eager, true, false, None, &mut g);
         for section in self.sections.values() {
-            self.append(section, false, false, &mut g);
+            self.append(section, false, false, None, &mut g);
         }
         g
     }
@@ -921,15 +994,18 @@ impl Scene {
         self.bake_view(id, false)
     }
     pub fn bake_view(&self, id: Option<usize>, crowns: bool) -> Geometry {
+        self.bake_overlay_view(id, crowns, None)
+    }
+    pub(crate) fn bake_overlay_view(&self, id: Option<usize>, crowns: bool, opened: Option<u16>) -> Geometry {
         let mut g = Geometry::default();
         let s = id.map_or(&self.eager, |i| &self.sections[&i]);
-        self.append(s, id.is_none(), crowns, &mut g);
+        self.append(s, id.is_none(), crowns, opened, &mut g);
         g
     }
-    fn append(&self, s: &Section, eager: bool, crowns: bool, g: &mut Geometry) {
+    fn append(&self, s: &Section, eager: bool, crowns: bool, opened: Option<u16>, g: &mut Geometry) {
         let p = self.manifest.palette.count;
         for inst in &s.instances {
-            if self.appearance.hides(inst)
+            if opened == Some(inst.building) || self.appearance.hides(inst)
                 || (eager && inst.coarse && self.hidden.contains(&inst.building))
             {
                 continue;

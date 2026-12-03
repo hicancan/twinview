@@ -66,9 +66,52 @@ export type RoomState = 'lit' | 'free' | 'busy';
 export type Appearance = 'auto' | 'light' | 'dark';
 export interface PickResult {
   building: EntityId | null;
-  /** Only when the visible mesh hit has an authored room binding. */
+  /** Visible room in the open floor or an authored façade binding. */
   room: EntityId | null;
 }
+export type RoutePoint = LngLat | {
+  readonly position: LngLat;
+  /** Level 0 is outside; nonzero levels carry an explicit campus-datum height. */
+  readonly level: number;
+  readonly heightM: number;
+  /** Canonical building for the caller's active-floor management. */
+  readonly building?: EntityId;
+};
+export interface RoutePalette {
+  line: string;
+  casing: string;
+  alternative: string;
+}
+export interface RouteStyle {
+  /** Colors are sRGB #RRGGBB. The scene's actual solar time selects the set. */
+  day: RoutePalette;
+  night: RoutePalette;
+  /** Widths in logical pixels at zoom 14 and 18. Values interpolate and clamp. */
+  widths?: {
+    line: readonly [number, number];
+    casing: readonly [number, number];
+    alternative: readonly [number, number];
+  };
+}
+export type FloorGeometry =
+  | { readonly type: 'Polygon'; readonly coordinates: readonly (readonly LngLat[])[] }
+  | { readonly type: 'MultiPolygon'; readonly coordinates: readonly (readonly (readonly LngLat[])[])[] };
+export interface FloorInput {
+  building: EntityId;
+  /** One-based model.json level. */
+  level: number;
+  plate: FloorGeometry;
+  rooms: readonly { id: EntityId; geometry: FloorGeometry; color: string }[];
+  cores: readonly { kind: string; geometry: FloorGeometry }[];
+  /** Model.json building footprint and storey metadata; optional packed defaults. */
+  shell?: FloorGeometry;
+  heightM?: number;
+  levels?: number;
+  modelColor?: string;
+  slabColor?: string;
+  coreColor?: string;
+}
+
 export interface ProjectedPoint {
   x: number;
   y: number;
@@ -155,6 +198,15 @@ export interface Twinview {
   setFlatten(scale: number): void;
   /** Blend building shading toward local ground, up to 72% at amount 1. Default 0. */
   setFade(amount: number): void;
+  /** Replace the scene routes. Use [] and 0 to clear. Does not change the camera. */
+  setRoutes(routes: readonly (readonly RoutePoint[])[], chosen: number, style?: RouteStyle): void;
+  /** Open/replace a model.json floor. Null restores the canonical shell unless hidden explicitly. */
+  setFloor(floor: FloorInput | null): void;
+  /** Lift is normalized 0–1 (0–22 m); lid is opacity. Optional baseM animates between levels. */
+  setFloorView(lift: number, lid: number, baseM?: number): void;
+  /** Height for caller-owned room/cores labels, in campus-local metres. */
+  floorRoomHeight(): number | null;
+  buildingBaseHeight(id: EntityId): number | null;
   /** Null clears. A noncanonical/unknown ID returns false without changing selection. */
   setHighlight(buildingOrRoom: EntityId | null): boolean;
   /** CSS pixels from the top-left of the caller's canvas, on the last presented view. */

@@ -29,6 +29,17 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
   let hidden = new Set(), nextHidden = null;
   let appearance = 0, flatten = 1, fade = 0, appearanceDirty = false, buildingViewDirty = false;
 
+  let routesActive = false, routeViewport;
+  function routeView() {
+    if (!routesActive) return;
+    const {zoom} = camera.api.getCamera();
+    const pixelRatio = size.pxH / size.cssH;
+    if (routeViewport?.[0] !== zoom || routeViewport?.[1] !== pixelRatio) {
+      viewer.set_route_view(zoom,pixelRatio);
+      routeViewport = [zoom,pixelRatio];
+    }
+  }
+
   const verify = () => { if (dead) throw Error('Renderer is disposed'); };
   function measure() {
     const next = env.size(canvas);
@@ -125,6 +136,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
         viewer.highlight(buildingIndex.get(highlight) ?? NONE,roomIndex.get(highlight) ?? NONE);
         changedHighlight = false;
       }
+      routeView();
       // The caller can call setCamera 120 times/s, but this is the only work site.
       viewer.frame(sceneJSON,time,Math.max(0,(now-started)/1000));
       drawnJSON = sceneJSON;
@@ -207,6 +219,30 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       verify();
       const next = unit(amount,'fade amount');
       if (next !== fade) { fade=next; buildingViewDirty=true; }
+    },
+    setRoutes(routes,chosen,style) {
+      verify();
+      if (!Array.isArray(routes) || !Number.isSafeInteger(chosen) || chosen < 0
+          || (routes.length && chosen >= routes.length)) throw new TypeError('expected routes and a chosen route index');
+      viewer.set_routes(JSON.stringify({routes,chosen,style}));
+      routesActive = routes.length > 0;
+    },
+    setFloor(floor) {
+      verify();
+      if (floor !== null && (!floor || typeof floor !== 'object')) throw new TypeError('expected a floor or null');
+      viewer.set_floor(JSON.stringify(floor));
+    },
+    setFloorView(lift,lid,baseM) {
+      verify();
+      unit(lift,'floor lift'); unit(lid,'floor lid');
+      if (baseM !== undefined && (!Number.isFinite(baseM) || baseM < 0)) throw new RangeError('invalid floor base');
+      viewer.set_floor_view(lift,lid,baseM);
+    },
+    floorRoomHeight() { verify(); return viewer.floor_room_height() ?? null; },
+    buildingBaseHeight(id) {
+      verify();
+      if (typeof id !== 'string') throw new TypeError('expected a building ID');
+      return viewer.building_base_height(id) ?? null;
     },
     setHighlight(id) {
       verify();

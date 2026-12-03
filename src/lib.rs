@@ -5,6 +5,8 @@ mod browser;
 pub mod camera;
 pub mod gpu;
 pub mod look;
+pub mod overlay;
+mod overlay_gpu;
 pub mod scene;
 pub mod terrain;
 pub fn orbit(seconds: f32, w: u32, h: u32) -> scene::Camera {

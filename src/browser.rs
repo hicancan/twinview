@@ -1,6 +1,7 @@
 //! wasm-bindgen boundary: transfer each NJTS section once, keep geometry in Rust.
 use crate::{
     gpu::Renderer,
+    overlay::FloorMesh,
     scene::{sun, Camera, Scene},
 };
 use wasm_bindgen::prelude::*;
@@ -22,6 +23,8 @@ pub struct Viewer {
     renderer: Renderer,
     scene: Scene,
     config: wgpu::SurfaceConfiguration,
+    pending_floor: Option<Option<FloorMesh>>,
+    pending_floor_view: Option<(f32, f32, Option<f32>)>,
     appearance: u8,
 }
 #[wasm_bindgen]
@@ -64,6 +67,8 @@ impl Viewer {
             renderer,
             scene,
             config: config.ok_or_else(|| err("no surface configuration"))?,
+            pending_floor: None,
+            pending_floor_view: None,
             appearance: 0,
         })
     }
@@ -133,6 +138,53 @@ impl Viewer {
     pub fn set_building_view(&mut self, flatten: f32, fade: f32) -> Result<(), JsValue> {
         self.renderer.set_building_view(flatten, fade).map_err(err)
     }
+    pub fn set_routes(&mut self, json: &str) -> Result<(), JsValue> {
+        self.renderer.set_routes(&self.scene, serde_json::from_str(json).map_err(err)?).map_err(err)
+    }
+    pub fn set_route_view(&mut self, zoom: f32, pixel_ratio: f32) -> Result<(), JsValue> {
+        self.renderer.set_route_view(zoom, pixel_ratio).map_err(err)
+    }
+    pub fn set_floor(&mut self, json: &str) -> Result<(), JsValue> {
+        let mut next = self.renderer.prepare_floor(&self.scene, serde_json::from_str(json).map_err(err)?)
+            .map_err(err)?;
+        if let Some(next) = &mut next {
+            if let Some(Some(old)) = &self.pending_floor {
+                next.restore_view(old);
+            } else if let Some((lift, lid, base)) = self.pending_floor_view {
+                if self.renderer.current_floor().is_some_and(|f| f.building == next.building && f.level == next.level) {
+                    let _ = next.set_view(lift, lid, base);
+                }
+            }
+        }
+        self.pending_floor = Some(next);
+        self.pending_floor_view = None;
+        Ok(())
+    }
+    pub fn set_floor_view(&mut self, lift: f32, lid: f32, base: Option<f32>) -> Result<(), JsValue> {
+        if let Some(floor) = self.pending_floor.as_mut().and_then(Option::as_mut) {
+            return floor.set_view(lift, lid, base).map_err(err);
+        }
+        if let Some(floor) = self.renderer.current_floor().filter(|_| self.pending_floor.is_none()) {
+            floor.check_view(lift, lid, base).map_err(err)?;
+            // No mesh or visibility change until the matching frame is drawn.
+            let prior = self.pending_floor_view.and_then(|v| v.2);
+            self.pending_floor_view = Some((lift, lid, base.or(prior)));
+        } else if !(0. ..=1.).contains(&lift) || !(0. ..=1.).contains(&lid)
+            || base.is_some_and(|v| !v.is_finite() || v < 0.) {
+            return Err(err("invalid floor presentation"));
+        }
+        Ok(())
+    }
+    pub fn floor_room_height(&self) -> Option<f32> {
+        if let Some(floor) = &self.pending_floor {
+            return floor.as_ref().map(FloorMesh::room_height);
+        }
+        let base = self.pending_floor_view.and_then(|v| v.2);
+        self.renderer.current_floor().map(|f| f.room_height_at(base))
+    }
+    pub fn building_base_height(&self, id: &str) -> Option<f32> {
+        self.scene.building_base_height(id)
+    }
     pub fn highlight(&mut self, building: u32, room: u32) -> Result<(), JsValue> {
         self.scene.set_highlight(building, room).map_err(err)?;
         self.renderer.reload(&self.scene);
@@ -149,6 +201,12 @@ impl Viewer {
         }
         let frame = self.surface.get_current_texture().map_err(err)?;
         let view = frame.texture.create_view(&Default::default());
+        if let Some(floor) = self.pending_floor.take() {
+            self.renderer.install_floor(&self.scene, floor);
+        }
+        if let Some((lift, lid, base)) = self.pending_floor_view.take() {
+            self.renderer.set_floor_view(lift, lid, base).map_err(err)?;
+        }
         let solar = match self.appearance {
             1 => glam::Vec3::new(-0.36, -0.32, 0.87).normalize(),
             2 => glam::Vec3::new(-0.04, 0.52, -0.85).normalize(),
@@ -168,15 +226,9 @@ impl Viewer {
     pub fn pick_entity(&self, json: &str, x: f32, y: f32) -> Result<String, JsValue> {
         let c: Camera = serde_json::from_str(json).map_err(err)?;
         c.check().map_err(err)?;
-        let hit = if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
-            self.renderer.pick_entity(&c, x, y)
-        } else {
-            None
-        };
-        let building = hit.map(|h| &self.scene.manifest.buildings[h.building as usize]);
-        let room = hit
-            .and_then(|h| h.room)
-            .map(|r| &self.scene.manifest.rooms[r as usize]);
+        let hit = self.renderer.pick_overlay_entity(&self.scene, &c, x, y);
+        let building = hit.as_ref().map(|h| &h.building);
+        let room = hit.as_ref().and_then(|h| h.room.as_ref());
         Ok(serde_json::json!({ "building":building, "room":room }).to_string())
     }
 }

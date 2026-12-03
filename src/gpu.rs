@@ -1,6 +1,8 @@
 //! The native, WebGPU, and WebGL 2 paths share the same draw graph and WGSL.
 use crate::{
     look::{Crown, GeometryBudget, WaterPlane, CROWN_CARDS},
+    overlay::{FloorInput, FloorMesh, PickedEntity, RouteGeometry, RouteInput},
+    overlay_gpu::OverlayGpu,
     scene::*,
 };
 use anyhow::{Context, Result};
@@ -56,6 +58,8 @@ pub struct Renderer {
     detail: BTreeMap<usize, Batch>,
     hidden: usize,
     appearance: RoomAppearance,
+    overlays: OverlayGpu,
+    overlay_routes: Option<RouteInput>,
     presentation: [f32; 4],
     frame: w::Buffer,
     lights: [w::Buffer; 2],
@@ -607,6 +611,7 @@ impl Renderer {
             Input::Screen,
             ("vs", Some("fs")),
         );
+        let overlays = OverlayGpu::new(&d, format, DEP);
         let eager = Batch::new(&d, scene.bake_section(None));
         let detail = scene
             .loaded()
@@ -622,6 +627,8 @@ impl Renderer {
                 detail,
                 hidden: scene.hidden_count(),
                 appearance: scene.appearance.clone(),
+                overlays,
+                overlay_routes: None,
                 presentation: [1.,0.,transparent_sky as u8 as f32,0.],
                 frame,
                 lights,
@@ -648,11 +655,13 @@ impl Renderer {
         ))
     }
     pub fn reload(&mut self, s: &Scene) {
+        let opened = self.overlays.building();
+        let loaded_before = self.detail.len();
         let changed = self.appearance != s.appearance;
         if self.hidden != s.hidden_count()
             || (changed && s.section_appearance_changed(None, &self.appearance))
         {
-            self.eager = Batch::new(&self.device, s.bake_section(None));
+            self.eager = Batch::new(&self.device, s.bake_overlay_view(None, false, opened));
             self.hidden = s.hidden_count();
         }
         if changed {
@@ -663,9 +672,81 @@ impl Renderer {
         for id in s.loaded() {
             self.detail
                 .entry(id)
-                .or_insert_with(|| Batch::new(&self.device, s.bake_view(Some(id), true)));
+                .or_insert_with(|| Batch::new(&self.device, s.bake_overlay_view(Some(id), true, opened)));
+        }
+        if self.detail.len() > loaded_before && self.overlays.route_tiles_changed(s) {
+            if let Some(input) = &self.overlay_routes {
+                // Keep the previous route if an exceptional newly surfaced
+                // chunk would exceed the bounded GPU carrier budget.
+                if let Ok(geometry) = RouteGeometry::new(s, input) {
+                    self.overlays.set_routes(&self.device, geometry);
+                }
+            }
         }
     }
+
+    /// Install existing WGS84 routing data, without changing cameras or routing.
+    pub fn set_routes(&mut self, scene: &Scene, input: RouteInput) -> Result<()> {
+        let routes = RouteGeometry::new(scene, &input)?;
+        self.overlay_routes = routes.is_some().then_some(input);
+        self.overlays.set_routes(&self.device, routes);
+        Ok(())
+    }
+
+    /// Pass display zoom and physical pixels per logical pixel independently of Camera.
+    pub fn set_route_view(&mut self, zoom: f32, pixel_ratio: f32) -> Result<()> {
+        self.overlays.set_route_view(zoom, pixel_ratio)
+    }
+
+    /// Replace the canonical shell while a model.json floor is open. Explicit
+    /// hidden IDs and existing detail residency remain independent.
+    pub fn set_floor(&mut self, scene: &Scene, input: Option<FloorInput>) -> Result<()> {
+        let next = self.prepare_floor(scene, input)?;
+        self.install_floor(scene, next);
+        Ok(())
+    }
+
+    pub(crate) fn prepare_floor(&self, scene: &Scene, input: Option<FloorInput>) -> Result<Option<FloorMesh>> {
+        let mut next = input.map(|floor| FloorMesh::new(scene, floor)).transpose()?;
+        if let Some((next, old)) = next.as_mut().zip(self.overlays.floor.as_ref()) {
+            next.restore_view(old);
+        }
+        Ok(next)
+    }
+
+    pub(crate) fn install_floor(&mut self, scene: &Scene, next: Option<FloorMesh>) {
+        let before = self.overlays.building();
+        self.overlays.set_floor(&self.device, next);
+        let after = self.overlays.building();
+        if before != after {
+            self.eager = Batch::new(&self.device, scene.bake_overlay_view(None, false, after));
+            self.detail.retain(|&id, _| [before, after].into_iter().flatten()
+                .all(|building| !scene.has_overlay_building(id, building)));
+            self.reload(scene);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn current_floor(&self) -> Option<&FloorMesh> {
+        self.overlays.floor.as_ref()
+    }
+
+    /// Animate an installed floor by adjusting heights/opacity only, without
+    /// re-triangulating or re-uploading its geometry.
+    pub fn set_floor_view(&mut self, lift: f32, lid: f32, base_m: Option<f32>) -> Result<()> {
+        if let Some(floor) = self.overlays.floor.as_mut() {
+            floor.set_view(lift, lid, base_m)?;
+        } else {
+            anyhow::ensure!((0. ..=1.).contains(&lift) && (0. ..=1.).contains(&lid)
+                && base_m.is_none_or(|v| v.is_finite() && v >= 0.),
+                "invalid floor presentation");
+        }
+        Ok(())
+    }
+    pub fn floor_room_height(&self) -> Option<f32> {
+        self.overlays.floor.as_ref().map(FloorMesh::room_height)
+    }
+
     pub fn set_building_view(&mut self, flatten: f32, fade: f32) -> Result<()> {
         anyhow::ensure!((0.0..=1.0).contains(&flatten) && (0.0..=1.0).contains(&fade),
             "flatten and fade must be within [0, 1]");
@@ -687,14 +768,44 @@ impl Renderer {
     pub fn pick(&self, cam: &Camera, x: f32, y: f32) -> Option<u16> {
         self.pick_entity(cam, x, y).map(|h| h.building)
     }
-    pub fn pick_entity(&self, cam: &Camera, x: f32, y: f32) -> Option<EntityHit> {
+    fn pick_world(&self, cam: &Camera, x: f32, y: f32) -> Option<EntityHit> {
         let vp = cam.vp();
         let flatten = self.presentation[0];
         self.batches()
-            .filter(|b| b.visible(vp,flatten))
+            .filter(|b| b.visible(vp, flatten))
             .filter_map(|b| b.geometry.ray_hit_scaled(cam, x, y, flatten))
             .min_by(|a, b| a.distance.total_cmp(&b.distance))
-            .filter(|h| h.building != u16::MAX)
+    }
+    fn pick_floor(&self, cam: &Camera, x: f32, y: f32, world: Option<EntityHit>)
+        -> Option<(&FloorMesh, f32, Option<u32>)>
+    {
+        let floor = self.overlays.floor.as_ref()?;
+        let (distance, id) = floor.hit(cam, x, y)?;
+        world.is_none_or(|hit| distance <= hit.distance).then_some((floor, distance, id))
+    }
+    pub fn pick_entity(&self, cam: &Camera, x: f32, y: f32) -> Option<EntityHit> {
+        let world = self.pick_world(cam, x, y);
+        if let Some((f, distance, id)) = self.pick_floor(cam, x, y, world) {
+            return Some(EntityHit { building: f.building,
+                room: id.and_then(|i| f.canonical_rooms[i as usize]), distance });
+        }
+        world.filter(|h| h.building != u16::MAX)
+    }
+    /// Same normalized top-left coordinates as `pick_entity`. The room ID
+    /// may come from the model.json floor rather than the pack's façade table.
+    pub fn pick_overlay_entity(&self, scene: &Scene, cam: &Camera, x: f32, y: f32) -> Option<PickedEntity> {
+        if !(0. ..=1.).contains(&x) || !(0. ..=1.).contains(&y) {
+            return None;
+        }
+        let world = self.pick_world(cam, x, y);
+        if let Some((floor, _, room)) = self.pick_floor(cam, x, y, world) {
+            return Some(floor.entity(room));
+        }
+        let world = world.filter(|h| h.building != u16::MAX)?;
+        Some(PickedEntity {
+            building: scene.manifest.buildings.get(world.building as usize)?.clone(),
+            room: world.room.and_then(|i| scene.manifest.rooms.get(i as usize)).cloned(),
+        })
     }
     pub fn geometry_budget(&self) -> GeometryBudget {
         let mut sum = GeometryBudget::default();
@@ -938,6 +1049,24 @@ impl Renderer {
             p.set_pipeline(&self.post);
             p.set_bind_group(0, &self.post_group, &[]);
             p.draw(0..3, 0..1);
+        }
+        if self.overlays.active() {
+            self.overlays.prepare(&self.queue, cam, sun);
+            let mut pass = e.begin_render_pass(&w::RenderPassDescriptor {
+                label: Some("draped routes and selected floor"),
+                color_attachments: &[Some(w::RenderPassColorAttachment {
+                    view: target, resolve_target: None,
+                    ops: w::Operations { load: w::LoadOp::Load, store: w::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(w::RenderPassDepthStencilAttachment {
+                    view: &self.depth,
+                    depth_ops: Some(w::Operations { load: w::LoadOp::Load, store: w::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            draws += self.overlays.draw(&mut pass);
         }
         self.queue.submit(Some(e.finish()));
         draws
