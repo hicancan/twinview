@@ -148,6 +148,13 @@ struct Transit {
     kind: PassageKind,
 }
 
+#[derive(PartialEq, Eq)]
+enum PassageAttempt {
+    Approach,
+    NoStairLanding,
+    Started,
+}
+
 pub struct WalkController {
     settings: WalkSettings,
     foot: Option<Foot>,
@@ -439,17 +446,21 @@ impl WalkController {
     }
 
     fn start_passage(&mut self, world: &WalkWorld, c: Connector, exit_heading: DVec2) -> bool {
+        self.try_passage(world, c, exit_heading) == PassageAttempt::Started
+    }
+
+    fn try_passage(&mut self, world: &WalkWorld, c: Connector, exit_heading: DVec2) -> PassageAttempt {
         let Some(foot) = self.foot else {
-            return false;
+            return PassageAttempt::Approach;
         };
         let Some([a, b]) = c.orientation(foot.layer) else {
-            return false;
+            return PassageAttempt::Approach;
         };
         if a.xy().distance(foot.xy()) > self.settings.body_radius_m + 0.22 {
-            return false;
+            return PassageAttempt::Approach;
         }
         let Some(entry) = world.stage(a, foot.xy(), self.settings.body_radius_m) else {
-            return false;
+            return PassageAttempt::Approach;
         };
         if entry.xy().distance(foot.xy()) > 0.18
             || self
@@ -458,10 +469,17 @@ impl WalkController {
                 .distance(entry.xy())
                 > 0.022
         {
-            return false;
+            return PassageAttempt::Approach;
         }
-        let Some(destination) = world.stage(b, exit_heading, self.settings.body_radius_m) else {
-            return false;
+        let Some(destination) = world.stage(b, exit_heading, self.settings.body_radius_m).or_else(|| {
+            if c.kind != PassageKind::Stairs { return None; }
+            world.refined_stair_exit(b, exit_heading, self.settings.body_radius_m, c.lift_center?)
+        }) else {
+            return if c.kind == PassageKind::Stairs {
+                PassageAttempt::NoStairLanding
+            } else {
+                PassageAttempt::Approach
+            };
         };
         let mut track = vec![entry.position, a.position];
         if let Some(center) = c.lift_center {
@@ -482,7 +500,7 @@ impl WalkController {
         });
         self.velocity = DVec2::ZERO;
         self.progress = WalkProgress::Passage(c.kind);
-        true
+        PassageAttempt::Started
     }
 
     fn advance_passage(&mut self, dt: f64) {
@@ -612,9 +630,24 @@ impl WalkController {
                     .get(index + 2)
                     .filter(|p| p.layer == b.layer)
                     .map_or(b.xy() + (b.xy() - a.xy()), |p| p.local);
-                if self.start_passage(world, c, heading) {
-                    self.path.as_mut().unwrap().next = index + 2;
-                    return Some(DVec2::ZERO);
+                // When the destination is the source of the next typed
+                // crossing, keep it to enter that crossing from this landing.
+                // The guide and passage geometry are otherwise unmodified.
+                let transfers_again = path.waypoints.get(index + 2).is_some_and(|p| p.layer != b.layer);
+                match self.try_passage(world, c, heading) {
+                    PassageAttempt::Started => {
+                        self.path.as_mut().unwrap().next = index + if transfers_again { 1 } else { 2 };
+                        return Some(DVec2::ZERO);
+                    }
+                    PassageAttempt::NoStairLanding => {
+                        // The authored indoor geometry is immutable for this
+                        // route. Do not repeat a finite failed exit search at
+                        // every physics substep after reaching the entry.
+                        self.path = None;
+                        self.progress = WalkProgress::Blocked;
+                        return None;
+                    }
+                    PassageAttempt::Approach => {}
                 }
                 let anchor = world.stage(a, foot.xy(), self.settings.body_radius_m)?;
                 return Some(anchor.xy() - foot.xy());

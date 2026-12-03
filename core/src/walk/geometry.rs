@@ -225,6 +225,10 @@ impl Region {
         Ok(Self { allowed, solids })
     }
     pub fn clear(&self, p: DVec2, radius: f64) -> bool {
+        self.clear_except(p, radius, None)
+    }
+
+    fn clear_except(&self, p: DVec2, radius: f64, except: Option<usize>) -> bool {
         let pad = (radius - EPS).max(0.);
         let r2 = pad * pad;
         let bounds = Bounds::from(p, p).expand(radius);
@@ -235,8 +239,35 @@ impl Region {
         }) && self
             .solids
             .iter()
-            .all(|poly| !poly.bounds.sees(bounds) || (!poly.contains(p) && poly.border_sq(p) >= r2))
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != except)
+            .all(|(_, poly)| {
+                !poly.bounds.sees(bounds) || (!poly.contains(p) && poly.border_sq(p) >= r2)
+            })
     }
+
+    // A witnessed stair may leave its own geometric core, but not cut
+    // through another room, a plate rim/hole, or any neighbouring core.
+    pub fn clear_stair_exit(&self, portal: DVec2, stance: DVec2, radius: f64, core: usize) -> bool {
+        let span = Bounds::from(portal, stance).expand(radius);
+        self.clear_except(portal, radius, Some(core))
+            && self.clear(stance, radius)
+            && !self
+                .allowed
+                .iter()
+                .flatten()
+                .chain(
+                    self.solids
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| *i != core)
+                        .map(|(_, p)| p),
+                )
+                .filter(|p| p.bounds.sees(span))
+                .flat_map(|p| p.rings.iter().flatten())
+                .any(|edge| edge.hit(portal, stance - portal, radius).is_some())
+    }
+
     pub fn rim_gap(&self, p: DVec2) -> f64 {
         self.allowed
             .iter()
@@ -292,5 +323,26 @@ impl Region {
             remaining -= remaining.dot(normal).min(0.) * normal;
         }
         p
+    }
+}
+
+#[cfg(test)]
+mod stair_exit_tests {
+    use super::*;
+    fn r(a: [f64; 2], b: [f64; 2]) -> WalkPolygon {
+        WalkPolygon(vec![vec![a, [b[0], a[1]], b, [a[0], b[1]]]])
+    }
+    #[test]
+    fn a_swept_stair_exit_can_ignore_only_the_identified_core() {
+        let plate = Some(vec![r([-3., -3.], [3., 3.])]);
+        let core = r([-1., -1.], [0., 1.]);
+        let start = DVec2::ZERO;
+        let end = DVec2::new(1., 0.);
+        let clear = Region::new(plate.clone(), vec![core.clone()]).unwrap();
+        assert!(clear.clear(end, 0.24) && clear.clear_stair_exit(start, end, 0.24, 0));
+        let wall = r([0.45, -0.25], [0.55, 0.25]);
+        let covered = Region::new(plate.clone(), vec![core.clone(), wall]).unwrap();
+        assert!(covered.clear(end, 0.24) && !covered.clear_stair_exit(start, end, 0.24, 0));
+        assert!(!covered.clear_stair_exit(start, end, 0.24, 1));
     }
 }

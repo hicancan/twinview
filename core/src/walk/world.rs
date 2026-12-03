@@ -91,14 +91,14 @@ struct Floor {
     key: FloorKey,
     height: f64,
     region: Region,
-    core: Vec<(PassageKind, Polygon)>,
+    core: Vec<(PassageKind, Polygon, usize)>,
 }
 impl Floor {
     fn cores_near(&self, kind: PassageKind, point: DVec2) -> impl Iterator<Item = &Polygon> {
         self.core
             .iter()
-            .filter(move |(k, p)| *k == kind && p.gap(point) <= PORTAL_TOLERANCE)
-            .map(|(_, p)| p)
+            .filter(move |(k, p, _)| *k == kind && p.gap(point) <= PORTAL_TOLERANCE)
+            .map(|(_, p, _)| p)
     }
 }
 
@@ -177,7 +177,7 @@ impl WalkWorld {
             for part in floor.cores {
                 for shape in part.shapes {
                     if matches!(part.kind, PassageKind::Stairs | PassageKind::Lift) {
-                        core.push((part.kind, Polygon::new(shape.clone())?));
+                        core.push((part.kind, Polygon::new(shape.clone())?, obstacles.len()));
                     }
                     obstacles.push(shape);
                 }
@@ -622,6 +622,59 @@ impl WalkWorld {
             kind: c.kind,
             lift_center,
         })
+    }
+
+    /// Refine a missed exit of a validated stair on the existing staging
+    /// rings. The whole swept body must fit outside the unique active core
+    /// and onto real full-radius floor support. No floor or origin moves.
+    pub(super) fn refined_stair_exit(
+        &self,
+        portal: Foot,
+        toward: DVec2,
+        radius: f64,
+        track_centre: DVec2,
+    ) -> Option<Foot> {
+        let floor = self.floors.get(portal.layer.checked_sub(1)?)?;
+        let mut cores = floor.core.iter().filter(|(k, p, _)| {
+            *k == PassageKind::Stairs
+                && p.contains(track_centre)
+                && p.gap(portal.xy()) <= PORTAL_TOLERANCE
+        });
+        let (_, _, core) = cores.next()?;
+        if cores.next().is_some() {
+            return None;
+        }
+        let direction = (toward - portal.xy()).normalize_or_zero();
+        let angle = if direction.length_squared() > 0. {
+            direction.to_angle()
+        } else {
+            0.
+        };
+        const DIVISIONS: u32 = 180;
+        for reach in [radius + 0.02, radius + 0.10, radius + 0.20] {
+            if reach > 0.44 + 1e-9 {
+                continue;
+            }
+            for i in 0..DIVISIONS {
+                let n = (i + 1) / 2;
+                let sign = if i % 2 == 0 { -1. } else { 1. };
+                let dir =
+                    angle + sign * f64::from(n) * std::f64::consts::TAU / f64::from(DIVISIONS);
+                let xy = portal.xy() + DVec2::from_angle(dir) * reach;
+                if let Some(z) = self.support(portal.layer, xy, radius, Some(portal.position.z)) {
+                    if floor
+                        .region
+                        .clear_stair_exit(portal.xy(), xy, radius, *core)
+                    {
+                        return Some(Foot {
+                            layer: portal.layer,
+                            position: xy.extend(z),
+                        });
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// Find a point on the correct side of the target portal, never across
