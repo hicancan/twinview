@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.pack -text
+*.png -text
+*.wasm -text

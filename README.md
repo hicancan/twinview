@@ -1,19 +1,29 @@
 # twinview
 
-The twinview engine reads only a compiled `njupt-twin/2` manifest and pack. It uses the same scene decoder, material shaders, cascaded shadows, sky, water, room lighting and picking on the web and on native devices.
+Twinview compiles authored geometry into a self-contained scene and renders that
+scene in a browser or a native app. The editable site data belongs to its own
+project. The engine uses the same scene decoder, material shaders, cascaded
+shadows, sky, water, room lighting and picking across hosts.
+
+- [format/](format/README.md) is the normative twin pack and manifest contract.
+- [compile/](compile/README.md) is the Python author-scene compiler.
+- Rust owns the shared engine; [web/](PREVIEW.md), [android/](android/README.md)
+  and [windows/](windows/README.md) contain the corresponding hosts.
+- Source is under the [AGPL-3.0](LICENSE).
 
 ## Run
 
-From the repository root, produce the scene with `uv run python -m src.twin --out build/twin`. Then:
+Compile with your site's author adapter, or bring a compatible installed
+`manifest.json` and `twin.pack` directory. From this repository root:
 
 ```sh
-cd lab/wgpu
+TWIN_DATA=/path/to/compiled/twin
 cargo test --locked
 node --test tests/loader.mjs tests/preview.mjs tests/runtime.mjs
-node tests/http-pack.mjs ../../build/twin
-cargo run --locked --release --bin render -- --data ../../build/twin --view
-cargo run --locked --release --bin render -- --data ../../build/twin --camera benchmarks/camera.json --time 2026-06-21T10:00:00+08:00 --out day.png
-cargo run --locked --release --bin render -- --data ../../build/twin --bench
+node tests/http-pack.mjs "$TWIN_DATA"
+cargo run --locked --release --bin render -- --data "$TWIN_DATA" --view
+cargo run --locked --release --bin render -- --data "$TWIN_DATA" --camera benchmarks/camera.json --time 2026-06-21T10:00:00+08:00 --out day.png
+cargo run --locked --release --bin render -- --data "$TWIN_DATA" --bench
 ```
 
 Drag to orbit, right-drag or shift-drag to pan, scroll to zoom and click to pick a building. Cameras are east/north/up in meters, with a camera-to-world xyzw quaternion, camera −Z forward and +Y up. Unqualified ISO times use Beijing time. Pass an array of manifest room indices with `--lights`.
@@ -26,7 +36,7 @@ Install the wasm32-unknown-unknown Rust target, wasm-bindgen-cli 0.2.130, Binary
 
 ```sh
 python build-web.py --out results/site --report results/distribution.json
-node serve.mjs ../../build/twin 8317 127.0.0.1 results/site
+node serve.mjs "$TWIN_DATA" 8317 127.0.0.1 results/site
 ```
 
 Open `http://127.0.0.1:8317/` or serve the built site over HTTPS next to the data. The default site contains two independently downloadable packages. When WebGPU is available, only the small WebGPU-only package is imported. Without the API it goes straight to the dual package and WebGL 2. If the small package cannot initialize a working renderer, the page creates a fresh canvas and imports the dual package on demand. Both paths reuse the same manifest and eager bytes. An explicit `?backend=gl` or `?backend=webgpu` is a diagnostic override. Single-variant lab distributions are still available with `--variant dual` or `--variant webgpu-only`.
@@ -38,7 +48,7 @@ All manifest chunks receive a fixed rank by squared horizontal distance from the
 ## Measure
 
 ```sh
-node tests/browser-smoke.mjs /path/to/chrome ../../build/twin results/site results/browser
+node tests/browser-smoke.mjs /path/to/chrome "$TWIN_DATA" results/site results/browser
 ```
 
 The harness opens only temporary, isolated Chrome profiles. It runs the default 30-second 960×540 orbit, a fixed-camera eager/detail visual comparison, a missing-API check and an adapter-refusal check. It records real WASM requests, 206 ranges and body sizes. The visual probe holds camera and water time constant, hides the interface and captures the eager image and the image after exactly one detailed chunk; time spent waiting for screenshots is **not** used for the production timing. Tests can be selected by appending `bench`, `proof`, `missing` or `refused`.
@@ -48,7 +58,7 @@ The browser eager/detail clocks start at navigation and end after the correspond
 To combine the browser and native receipts, run the following from this directory. Supply the exact source revisions used to build the scene and renderer. The collector independently sorts every chunk, reconciles eager transfer bytes against the served files, compares the two PNGs and records both input hashes. It requires Pillow and NumPy, available in the repository's Python environment.
 
 ```sh
-python tests/collect_metrics.py --data ../../build/twin --distribution results/distribution.json --browser results/browser --native results/native.json --scene-revision SCENE_COMMIT --renderer-revision RENDERER_COMMIT --output results/metrics.json
+python tests/collect_metrics.py --data "$TWIN_DATA" --distribution results/distribution.json --browser results/browser --native results/native.json --scene-revision SCENE_COMMIT --renderer-revision RENDERER_COMMIT --output results/metrics.json
 ```
 
 The offline Android host and its build instructions live in [android/](android/README.md). A desktop browser or native desktop benchmark does not measure phone performance.
