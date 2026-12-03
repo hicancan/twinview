@@ -27,7 +27,44 @@ def rail(parts):
     return result
 
 
-def layout(layers, local, entries, ground_rules=None):
+def edge_faces(plaza, verges, spec):
+    """Render a narrow verge contact, without adding a support or changing the plaza."""
+    width = spec['width_m']
+    reach = spec['contact_m']
+    if not 0. < width <= .30 or not 0. < reach <= 1.:
+        raise ValueError('forecourt edging must stay in the mapped contact')
+    touching = plaza.boundary.intersection(union_all(list(verges)).buffer(reach))
+    contacts = []
+    # At each end of a verge the proximity buffer also touches the next,
+    # perpendicular plaza edge for a few centimetres. Do not wrap the trim
+    # onto those unsupported corner stubs.
+    for run in getattr(touching, 'geoms', [touching]):
+        if run.geom_type not in ('LineString', 'LinearRing'):
+            continue
+        vertices = list(run.coords)
+        for a, b in zip(vertices, vertices[1:]):
+            edge = LineString((a, b))
+            if edge.length >= max(.75, 3 * width):
+                contacts.append(edge)
+    line = union_all(contacts).buffer(width, cap_style='flat', join_style='bevel').intersection(plaza)
+    for face in getattr(line, 'geoms', [line]):
+        if face.geom_type == 'Polygon' and face.area >= .01:
+            # Fractional lift above the existing paving and seams avoids coplanar
+            # fragments. This stays out of the eager walking surface.
+            yield spec['material'], face, .155
+
+
+def paved_rail_shoulders(layers, local, rails, rules):
+    """The already-drawn width of the named pedestrian approaches, not a new path."""
+    names = {name for rail_ids in rails for name in rail_ids}
+    for f in layers['ways']:
+        props = f['properties']
+        rule = rules['ways'].get(props['kind'])
+        if props['id'] in names and rule and rule['material'] == 'paving-grey':
+            yield local(shape(f['geometry'])).buffer(rule['width_m'] / 2, cap_style=2, join_style=2)
+
+
+def layout(layers, local, entries, ground_rules=None, *, detail_faces=None):
     pieces, beds = [], []
     for entry in sorted(entries,key=lambda e:e['id']):
         a,b = [rail(selected(layers['ways'],keys,local)) for keys in entry['rails']]
@@ -66,6 +103,18 @@ def layout(layers, local, entries, ground_rules=None):
         if erase:
             plaza=plaza.difference(union_all(erase))
         pieces.append(('paving-grey',plaza,.135))
+        if detail_faces is not None and entry.get('edging'):
+            # Rails describe path centre lines, not the outside of each pavement.
+            # Use exactly the buffered width already drawn by the ground recipe.
+            support = plaza
+            if ground_rules:
+                support = support.union(union_all(list(paved_rail_shoulders(
+                    layers, local, entry['rails'], ground_rules))))
+                if erase:
+                    support = support.difference(union_all(erase))
+            for edging in entry['edging']:
+                verges = selected(layers['greens'], edging['greens'], local)
+                detail_faces.extend(edge_faces(support, verges, edging))
         pitch,width=entry['paving_pitch_m'],entry['seam_m']
         # Paver courses run perpendicular to the measured centreline.
         A,B=LineString(a),LineString(list(reversed(b)))

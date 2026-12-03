@@ -18,3 +18,10 @@ uv run --project compile --locked python -m unittest discover -s compile/tests -
 ```
 
 The repository's AGPL-3.0 license applies.
+
+The optional `terraced_atrium.entrance_detail` block in a site grammar can
+bevel the front edges of existing treads and separate the existing entrance
+glass into framed leaves. It does not establish new openings or levels.
+Optional forecourt `edging` selects named mapped verges and widths, only
+within the actually compiled paving. It goes in detail chunks, not the
+eager walking mesh. With neither option present, the output is unchanged.

@@ -143,7 +143,9 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
                   for bid, g in grammars.items() if 'courtyard_planting' in g]
     forecourt_path = landscape / 'forecourts.json'
     plaza_entries = load_json(forecourt_path) if forecourt_path.exists() else []
-    forecourts, front_beds = forecourt_layout(layers, local, plaza_entries, rules)
+    forecourt_details = []
+    forecourts, front_beds = forecourt_layout(
+        layers, local, plaza_entries, rules, detail_faces=forecourt_details)
     residence_yards = landscape / 'residence-yards.json'
     residence_beds = []
     if residence_yards.exists():
@@ -252,7 +254,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     def chunk_at(x, y):
         key = (math.floor(x / CHUNK_M), math.floor(y / CHUNK_M))
         return chunks.setdefault(key, {'section': Section(), 'buildings': set()})
-    for groups in (tiled_faces(sports.faces + flower_faces, CHUNK_M,
+    for groups in (tiled_faces(sports.faces + flower_faces + forecourt_details, CHUNK_M,
                                 terrain if terrain.active else None), exterior.faces):
         for (i,j), parts in sorted(groups.items()):
             cx,cy=(i+.5)*CHUNK_M,(j+.5)*CHUNK_M

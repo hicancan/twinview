@@ -55,6 +55,44 @@ def prism(part, poly, z0, z1):
         flat(part,poly,z0,up=False)
 
 
+def stair_tread(frame, part, u, left, right, run, top, bevel):
+    """Cut an inward nosing from a known tread, without extending its envelope."""
+    if not 0. < bevel < min(run, top):
+        raise ValueError('step bevel must fit inside its tread')
+    outline = [(u, 0.), (u + run, 0.), (u + run, top), (u + bevel, top), (u, top - bevel)]
+
+    def vertex(point, v):
+        a, z = point
+        return (*frame.xy(a, v), z)
+
+    # Counter-clockwise U/Z faces face -V. Side fans, then the open-bottom rim.
+    for i in range(1, len(outline) - 1):
+        a, b, c = outline[0], outline[i], outline[i + 1]
+        part.tri(vertex(a, left), vertex(b, left), vertex(c, left), a, b, c)
+        part.tri(vertex(a, right), vertex(c, right), vertex(b, right), a, c, b)
+    for a, b in zip(outline[1:], [*outline[2:], outline[0]]):
+        uv = lambda p, v: frame.xy(p[0], v) if a[1] == b[1] else (v, p[1])
+        part.quad(vertex(a, left), vertex(a, right), vertex(b, right), vertex(b, left),
+                  uv(a, left), uv(a, right), uv(b, right), uv(b, left))
+
+
+def glazed_door_leaves(frame, metal, glass, front, back, center, floor, width, gap, stile):
+    """Divide the existing four-panel door grid into separate framed leaves."""
+    leaf = width / 4
+    if not (0. < gap <= .07 and 0. < stile <= .12 and 2 * (gap + stile) < leaf and front < back):
+        raise ValueError('door leaf details do not fit the existing opening')
+    for j in range(4):
+        left = center - width / 2 + j * leaf + gap
+        right = center - width / 2 + (j + 1) * leaf - gap
+        top = floor + 3.1
+        frame.slab(glass, front + (back - front) * .34, left + stile, floor + stile,
+                   back, right - stile, top - stile)
+        frame.slab(metal, front, left, floor, back, left + stile, top)
+        frame.slab(metal, front, right - stile, floor, back, right, top)
+        frame.slab(metal, front, left + stile, floor, back, right - stile, floor + stile)
+        frame.slab(metal, front, left + stile, top - stile, back, right - stile, top)
+
+
 def assemble(out, profile, index, rooms, wall, signs):
     from .building import Placement, room_at
     frame = Frame(profile['facing'])
@@ -78,18 +116,25 @@ def assemble(out, profile, index, rooms, wall, signs):
     rises = profile['rise_m']
     run = profile['tread_m']
     landing = profile['landing_m']
+    detail = profile.get('entrance_detail', {})
+    bevel = detail.get('tread_bevel_m', 0.)
+    if not 0. <= bevel < min(run * .25, rises * .35):
+        raise ValueError('step bevel exceeds the authored tread or riser')
     # The survey stair segment records an average top for a sloping profile,
     # not the upper landing; project a regular flight backwards from the doors.
     toe = u0-landing-run*tiers
     left,right = step[1],step[3]
     for i in range(tiers):
         u=toe+i*run
-        slab(trim,u,left,0.,u+run,right,(i+1)*rises)
+        if bevel:
+            stair_tread(frame, trim, u, left, right, run, (i + 1) * rises, bevel)
+        else:
+            slab(trim,u,left,0.,u+run,right,(i+1)*rises)
         # Riser paint is vertical. Walking surfaces remain grey stone even
         # when viewed from above. The warm band is a semantic approximation.
         if 'riser_paint' in profile:
             def paint(mat, l, r, offset):
-                z0,z1=i*rises+.012,(i+1)*rises-.012
+                z0,z1=i*rises+.012,(i+1)*rises-max(.012, bevel)
                 a,b=frame.xy(u-offset,r); c,d=frame.xy(u-offset,l)
                 # From above, local +v is to the viewer's left at an inward +u facade.
                 out.part(mat).quad((a,b,z0),(c,d,z0),(c,d,z1),(a,b,z1),(r,z0),(l,z0),(l,z1),(r,z1))
@@ -153,7 +198,11 @@ def assemble(out, profile, index, rooms, wall, signs):
     slab(metal,u0-depth-.06,v_center-canopy_w/2,can_top-.3,u0-depth+.09,v_center+canopy_w/2,can_top+.05,underside=True)
     # The entrance exists at the top of the flight, not below a free-standing blue wall.
     door=profile['door_width_m']
-    slab(out.part('glass-dark'),u0-.14,v_center-door/2,floor,u0-.03,v_center+door/2,floor+3.1)
+    if 'leaf_gap_m' in detail or 'leaf_stile_m' in detail:
+        glazed_door_leaves(frame, metal, out.part('glass-dark'), u0-.14, u0-.03,
+                           v_center, floor, door, detail['leaf_gap_m'], detail['leaf_stile_m'])
+    else:
+        slab(out.part('glass-dark'),u0-.14,v_center-door/2,floor,u0-.03,v_center+door/2,floor+3.1)
     for i in range(5):
         v=v_center-door/2+i*door/4
         slab(metal,u0-.19,v-.045,floor,u0-.10,v+.045,floor+3.10)
