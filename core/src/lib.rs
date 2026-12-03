@@ -3,6 +3,7 @@ mod android;
 #[cfg(target_arch = "wasm32")]
 mod browser;
 pub mod camera;
+mod doors;
 pub mod gpu;
 pub mod input;
 #[cfg(target_os = "windows")]

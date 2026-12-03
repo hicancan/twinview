@@ -1,4 +1,5 @@
 //! Horizontal footprint predicates and swept-disc wall contact.
+use crate::doors::DoorAperture;
 use anyhow::{ensure, Result};
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
@@ -202,9 +203,29 @@ impl Polygon {
 pub(crate) struct Region {
     allowed: Option<Vec<Polygon>>,
     solids: Vec<Polygon>,
+    barriers: Vec<Edge>,
 }
 impl Region {
     pub fn new(allowed: Option<Vec<WalkPolygon>>, solids: Vec<WalkPolygon>) -> Result<Self> {
+        Self::with_barriers(allowed, solids, Vec::new())
+    }
+    pub fn with_barriers(
+        allowed: Option<Vec<WalkPolygon>>,
+        solids: Vec<WalkPolygon>,
+        barriers: Vec<[DVec2; 2]>,
+    ) -> Result<Self> {
+        ensure!(barriers.len() <= 150_000, "walking wall budget exceeded");
+        let barriers = barriers
+            .into_iter()
+            .map(|[a, b]| {
+                ensure!(
+                    a.abs().cmple(DVec2::splat(100_000.)).all()
+                        && b.abs().cmple(DVec2::splat(100_000.)).all(),
+                    "invalid local walking wall"
+                );
+                Edge::new(a, b).ok_or_else(|| anyhow::anyhow!("zero-length walking wall"))
+            })
+            .collect::<Result<Vec<_>>>()?;
         let parse = |src: Vec<WalkPolygon>| {
             src.into_iter()
                 .map(Polygon::new)
@@ -219,10 +240,15 @@ impl Region {
                 .chain(&solids)
                 .map(Polygon::edge_count)
                 .sum::<usize>()
+                .saturating_add(barriers.len())
                 <= 150_000,
             "walking boundary budget exceeded"
         );
-        Ok(Self { allowed, solids })
+        Ok(Self {
+            allowed,
+            solids,
+            barriers,
+        })
     }
     pub fn clear(&self, p: DVec2, radius: f64) -> bool {
         self.clear_except(p, radius, None)
@@ -268,6 +294,99 @@ impl Region {
                 .any(|edge| edge.hit(portal, stance - portal, radius).is_some())
     }
 
+    fn owns_door(shape: &Polygon, ends: [DVec2; 2]) -> bool {
+        let [a, b] = ends;
+        let middle = (a + b) * 0.5;
+        let inward = (b - a).normalize().perp() * 0.002;
+        shape.contains(middle + inward)
+            && !shape.contains(middle - inward)
+            && shape
+                .rings
+                .iter()
+                .flatten()
+                .filter(|wall| DoorAperture::cut_edge(ends, wall.a, wall.b).is_some())
+                .count()
+                == 1
+    }
+
+    pub(super) fn portal_solid(
+        &self,
+        range: std::ops::Range<usize>,
+        span: [DVec2; 2],
+    ) -> Option<usize> {
+        let mut owners = range.filter(|&i| Self::owns_door(&self.solids[i], span));
+        let owner = owners.next()?;
+        owners.next().is_none().then_some(owner)
+    }
+
+    /// Prove a full swept disc against the floor rim and solid walls,
+    /// replacing only the one registered boundary segment by its two jambs.
+    pub(super) fn portal_sweep(
+        &self,
+        owner: Option<usize>,
+        span: [DVec2; 2],
+        outside: DVec2,
+        inside: DVec2,
+        radius: f64,
+    ) -> bool {
+        let movement = inside - outside;
+        let swept = Bounds::from(outside, inside).expand(radius);
+        let r2 = (radius - EPS).max(0.).powi(2);
+        let hits = |wall: Edge| {
+            wall.distance_sq(outside) < r2
+                || wall.distance_sq(inside) < r2
+                || wall.hit(outside, movement, radius).is_some()
+        };
+        let test = |wall: &Edge, cut: bool| {
+            if cut {
+                if let Some([lo, hi]) = DoorAperture::cut_edge(span, wall.a, wall.b) {
+                    return [
+                        Edge::new(wall.a, wall.a + wall.tangent * lo),
+                        Edge::new(wall.a + wall.tangent * hi, wall.b),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .all(|edge| !hits(edge));
+                }
+            }
+            !hits(*wall)
+        };
+        if let Some(allowed) = &self.allowed {
+            let mut witnesses = allowed
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| Self::owns_door(p, span));
+            let Some((opening, plate)) = witnesses.next() else {
+                return false;
+            };
+            if witnesses.next().is_some()
+                || !plate.contains(inside)
+                || plate.contains(outside)
+                || allowed
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.bounds.sees(swept))
+                    .any(|(i, p)| !p.rings.iter().flatten().all(|e| test(e, i == opening)))
+            {
+                return false;
+            }
+        }
+        self.solids
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.bounds.sees(swept))
+            .all(|(i, p)| {
+                let known = Some(i) == owner;
+                (known || (!p.contains(outside) && !p.contains(inside)))
+                    && p.rings.iter().flatten().all(|e| test(e, known))
+            })
+            && self
+                .barriers
+                .iter()
+                .filter(|e| e.bounds.sees(swept))
+                .all(|e| !hits(*e))
+    }
+
     pub fn rim_gap(&self, p: DVec2) -> f64 {
         self.allowed
             .iter()
@@ -289,6 +408,7 @@ impl Region {
                 .chain(&self.solids)
                 .filter(|shape| shape.bounds.sees(span))
                 .flat_map(|shape| shape.rings.iter().flatten())
+                .chain(self.barriers.iter().filter(|edge| edge.bounds.sees(span)))
                 .any(|edge| edge.hit(start, end - start, 0.).is_some())
     }
 
@@ -308,6 +428,7 @@ impl Region {
                 .chain(&self.solids)
                 .filter(|shape| shape.bounds.sees(bounds))
                 .flat_map(|shape| shape.rings.iter().flatten())
+                .chain(self.barriers.iter().filter(|edge| edge.bounds.sees(bounds)))
                 .filter_map(|edge| edge.hit(p, remaining, radius))
                 .min_by(|(a, _), (b, _)| a.total_cmp(b));
             let Some((t, normal)) = hit else {

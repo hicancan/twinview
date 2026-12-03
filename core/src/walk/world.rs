@@ -1,6 +1,7 @@
 //! Walking support from caller-authored footprints and validated route loci.
 use super::geometry::{Polygon, Region};
 use super::WalkPolygon;
+use crate::doors::DoorAperture;
 use crate::{
     camera::CameraModel,
     scene::Scene,
@@ -87,6 +88,15 @@ pub struct WalkSite {
     pub doors: Vec<RoomDoor>,
 }
 
+#[derive(Default)]
+pub(super) struct DoorGeometry {
+    pub barriers: BTreeMap<FloorKey, Vec<[DVec2; 2]>>,
+    /// The presence of the registry suppresses the legacy geometry-free
+    /// exterior passage. Absence deliberately preserves old frozen packs.
+    pub exterior: Option<BTreeMap<FloorKey, Vec<DoorAperture>>>,
+    pub wall_ranges: BTreeMap<String, std::ops::Range<usize>>,
+}
+
 struct Floor {
     key: FloorKey,
     height: f64,
@@ -114,10 +124,25 @@ impl Foot {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) struct DoorThreshold {
+    span: [DVec2; 2],
+    wall: usize,
+}
+impl DoorThreshold {
+    pub(crate) fn positions(self, radius: f64) -> [DVec2; 3] {
+        let [a, b] = self.span;
+        let center = (a + b) * 0.5;
+        let offset = (b - a).normalize().perp() * (radius + 0.03);
+        [center - offset, center, center + offset]
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct Connector {
     pub portals: [Foot; 2],
     pub kind: PassageKind,
     pub lift_center: Option<DVec2>,
+    pub threshold: Option<DoorThreshold>,
 }
 impl Connector {
     pub fn orientation(self, from: usize) -> Option<[Foot; 2]> {
@@ -145,11 +170,17 @@ pub struct WalkWorld {
     doors: Vec<RoomDoor>,
     unavailable: usize,
     site_surface: Option<SiteSurface>,
+    registered_exterior: Option<BTreeMap<FloorKey, Vec<DoorAperture>>>,
+    exterior_wall_ranges: BTreeMap<String, std::ops::Range<usize>>,
 }
 
 impl WalkWorld {
     /// Fixtures or other author adapters can supply exact local metre geometry directly.
     pub fn new(dry_terrain: Terrain, site: WalkSite) -> Result<Self> {
+        Self::with_doors(dry_terrain, site, DoorGeometry::default())
+    }
+
+    fn with_doors(dry_terrain: Terrain, site: WalkSite, mut doors: DoorGeometry) -> Result<Self> {
         ensure!(
             site.floors.len() <= 8192 && site.connectors.len() <= 131_072,
             "walking site budget exceeded"
@@ -163,6 +194,8 @@ impl WalkWorld {
             doors: Vec::new(),
             unavailable: 0,
             site_surface: None,
+            registered_exterior: doors.exterior,
+            exterior_wall_ranges: doors.wall_ranges,
         };
         for floor in site.floors {
             ensure!(
@@ -189,10 +222,11 @@ impl WalkWorld {
                     .is_none(),
                 "duplicate walking floor"
             );
+            let barriers = doors.barriers.remove(&floor.key).unwrap_or_default();
             world.floors.push(Floor {
                 key: floor.key,
                 height: floor.height_m,
-                region: Region::new(Some(floor.plate), obstacles)?,
+                region: Region::with_barriers(Some(floor.plate), obstacles, barriers)?,
                 core,
             });
         }
@@ -230,7 +264,13 @@ impl WalkWorld {
     /// (Wayfind graph/2) from the same campus generation as the scene.
     pub fn from_artifacts(scene: &Scene, entities: &str, model: &str, graph: &str) -> Result<Self> {
         let projection = CameraModel::from_scene(scene)?;
-        let site = super::release::walk_site(&projection, entities, model, graph)?;
+        let (site, doors) = super::release::walk_site(
+            &projection,
+            entities,
+            model,
+            graph,
+            scene.manifest.doors.as_ref(),
+        )?;
         let bounds = scene.manifest.chunks.iter().fold(
             [
                 f64::INFINITY,
@@ -255,7 +295,7 @@ impl WalkWorld {
             bounds[3] + 400.,
         ];
         let tiles = scene.overlay_walk_tiles(bounds);
-        let mut result = Self::new(scene.overlay_walk_surface(bounds, &tiles), site)?;
+        let mut result = Self::with_doors(scene.overlay_walk_surface(bounds, &tiles), site, doors)?;
         result.site_surface = Some(SiteSurface { bounds, tiles });
         Ok(result)
     }
@@ -565,6 +605,7 @@ impl WalkWorld {
             return None;
         }
         let mut lift_center = None;
+        let mut threshold = None;
         match c.kind {
             PassageKind::Door => {
                 if (a.layer == 0) == (b.layer == 0)
@@ -573,9 +614,30 @@ impl WalkWorld {
                 {
                     return None;
                 }
-                let inner = if a.layer == 0 { b } else { a };
+                let (outer, inner) = if a.layer == 0 { (a, b) } else { (b, a) };
                 if self.region(inner.layer).rim_gap(inner.xy()) > 0.25 {
                     return None;
+                }
+                if let Some(doors) = &self.registered_exterior {
+                    let floor = &self.floors[inner.layer - 1];
+                    let mut candidates = doors.get(&floor.key)?.iter().filter(|d| {
+                        let center = d.center();
+                        !d.closed
+                            && (d.base_m - inner.position.z).abs() <= 0.01
+                            && center.distance(inner.xy()) <= 0.031
+                            && center.distance(outer.xy()) <= 0.031
+                    });
+                    let span = candidates.next()?.ends();
+                    if candidates.next().is_some() {
+                        return None;
+                    }
+                    let wall = self.exterior.portal_solid(
+                        self.exterior_wall_ranges.get(&floor.key.building)?.clone(),
+                        span,
+                    )?;
+                    let checked = DoorThreshold { span, wall };
+                    self.threshold_path(checked, outer, inner, 0.24, 0.78, 0.18)?;
+                    threshold = Some(checked);
                 }
             }
             PassageKind::Stairs | PassageKind::Lift => {
@@ -621,7 +683,74 @@ impl WalkWorld {
             portals: [a, b],
             kind: c.kind,
             lift_center,
+            threshold,
         })
+    }
+
+    /// Both full-body stances, the exact aperture centre, and all boundaries
+    /// of the same model. Only this typed lane may straddle the outdoor rim.
+    pub(crate) fn threshold_path(
+        &self,
+        threshold: DoorThreshold,
+        a: Foot,
+        b: Foot,
+        radius: f64,
+        grade: f64,
+        step: f64,
+    ) -> Option<[Foot; 4]> {
+        let (outer, inner) = if a.layer == 0 { (a, b) } else { (b, a) };
+        let [outside, center, inside] = threshold.positions(radius);
+        if !self.exterior.portal_sweep(
+            Some(threshold.wall),
+            threshold.span,
+            outside,
+            inside,
+            radius,
+        ) || !self.region(inner.layer).portal_sweep(
+            None,
+            threshold.span,
+            outside,
+            inside,
+            radius,
+        ) {
+            return None;
+        }
+        let land_z = self.support(0, outside, radius, Some(outer.position.z))?;
+        let lip_z = self
+            .dry
+            .height_between(center.to_array(), land_z - 0.35, land_z + 0.35)?;
+        let floor =
+            inside.extend(self.support(inner.layer, inside, radius, Some(inner.position.z))?);
+        let farther_out = outside + (outside - center).normalize() * radius;
+        if (lip_z - floor.z).abs() > step
+            || !self
+                .dry
+                .dry_door_approach(farther_out, center, radius, lip_z, grade, step)
+        {
+            return None;
+        }
+        let mut path = [
+            Foot {
+                layer: 0,
+                position: outside.extend(land_z),
+            },
+            Foot {
+                layer: 0,
+                position: center.extend(lip_z),
+            },
+            Foot {
+                layer: inner.layer,
+                position: center.extend(floor.z),
+            },
+            Foot {
+                layer: inner.layer,
+                position: floor,
+            },
+        ];
+        if a.layer != 0 {
+            path.reverse();
+        }
+        Some(path)
     }
 
     /// Refine a missed exit of a validated stair on the existing staging
@@ -707,5 +836,117 @@ impl WalkWorld {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod door_tests {
+    use super::*;
+
+    fn rectangle(x0: f64, y0: f64, x1: f64, y1: f64) -> WalkPolygon {
+        WalkPolygon(vec![vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]])
+    }
+
+    fn exterior_fixture(
+        span: [[f64; 2]; 2],
+        closed: bool,
+        void: bool,
+        obstructed: bool,
+    ) -> WalkWorld {
+        let faces = |l, r| {
+            let [a, b, c, d] = [[l, -2., 0.], [r, -2., 0.], [r, 0., 0.], [l, 0., 0.]];
+            [[a, b, c], [a, c, d]]
+        };
+        let dry = Terrain::from_walk_source(
+            (if void {
+                vec![faces(-3., 0.09), faces(0.11, 3.)]
+            } else {
+                vec![faces(-3., 3.)]
+            })
+            .into_iter()
+            .flatten()
+            .map(|f| (f, 1)),
+        );
+        let key = FloorKey {
+            building: "c/b".into(),
+            level: 1,
+        };
+        let bid = key.building.clone();
+        let building = rectangle(-2., 0., 2., 3.);
+        let door = DoorAperture {
+            id: "c/b/entrance/1/door".into(),
+            building: bid.clone(),
+            floor: "c/b/1".into(),
+            level: 1,
+            room: None,
+            entrance: Some("c/b/entrance/1".into()),
+            inferred: true,
+            closed,
+            anchor: [117., 31.],
+            base_m: 0.,
+            height_m: 2.08,
+            span,
+        };
+        let conn = WalkConnection {
+            from: WalkTarget {
+                xy: [0., 0.],
+                surface: WalkSurface::Outdoors,
+            },
+            to: WalkTarget {
+                xy: [0., 0.],
+                surface: WalkSurface::Floor(key.clone()),
+            },
+            kind: PassageKind::Door,
+        };
+        WalkWorld::with_doors(
+            dry,
+            WalkSite {
+                walls: vec![building.clone()],
+                floors: vec![WalkFloor {
+                    key: key.clone(),
+                    height_m: 0.,
+                    plate: vec![building],
+                    obstacles: if obstructed {
+                        vec![rectangle(0.15, 0.03, 0.21, 0.08)]
+                    } else {
+                        vec![]
+                    },
+                    cores: vec![],
+                }],
+                connectors: vec![conn],
+                ..Default::default()
+            },
+            DoorGeometry {
+                exterior: Some(BTreeMap::from([(key, vec![door])])),
+                wall_ranges: BTreeMap::from([(bid, 0..1)]),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn registered_exterior_requires_dry_lane_and_both_exact_swept_stances() {
+        let span = [[-0.45, 0.], [0.45, 0.]];
+        let world = exterior_fixture(span, false, false, false);
+        let c = world.connectors[0];
+        let threshold = c.threshold.unwrap();
+        let path = world
+            .threshold_path(threshold, c.portals[0], c.portals[1], 0.24, 0.78, 0.18)
+            .unwrap();
+        assert_eq!(path[0].xy().to_array(), [0., -0.27]);
+        assert_eq!(path[3].xy().to_array(), [0., 0.27]);
+        assert!(world
+            .threshold_path(threshold, c.portals[0], c.portals[1], 0.46, 0.78, 0.18)
+            .is_none());
+        for bad in [
+            exterior_fixture(span, true, false, false),
+            exterior_fixture(span, false, true, false),
+            exterior_fixture(span, false, false, true),
+            exterior_fixture([[-0.45, 0.007], [0.45, 0.007]], false, false, false),
+        ] {
+            assert_eq!(bad.usable_connections(), 0);
+            assert_eq!(bad.withheld_connections(), 1);
+        }
     }
 }

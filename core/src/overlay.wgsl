@@ -76,7 +76,12 @@ struct FloorVarying {
     @location(2) part: u32, @location(3) top: u32, @location(4) normal: vec3<f32>,
 ) -> FloorVarying {
     let alt = frame.heights[part];
-    let z = select(alt.x,alt.y,top == 1u);
+    var z = select(alt.x,alt.y,top == 1u);
+    var fraction = f32(top);
+    if top >= 2u {
+        z = alt.x + f32(top - 2u) * 0.0001;
+        fraction = clamp((z - alt.x) / max(alt.y - alt.x, 0.01),0.,1.);
+    }
     // The existing extrusion style treats bright and dark tokens differently,
     // with a restrained lower-wall gradient and a warm light only at low sun.
     let intensity = frame.light.w;
@@ -86,7 +91,7 @@ struct FloorVarying {
     if normal.z == 0. {
         let base = max(0.,alt.x - frame.pixels.w);
         let height = max(0.,alt.y - frame.pixels.w);
-        diffuse *= clamp((f32(top) + base) * sqrt(height / 150.),
+        diffuse *= clamp((fraction + base) * sqrt(height / 150.),
                           mix(0.7,0.98,1. - intensity),1.);
     }
     let lit = clamp((color + vec3<f32>(0.03)) * diffuse * frame.light_color.rgb,

@@ -1,6 +1,9 @@
 //! Campus overlay inputs and geometry, shared by the native and browser backends.
 //! Coordinates supplied by the caller are the existing model.json WGS84 geometry.
-use crate::scene::{Camera, Scene};
+use crate::{
+    doors::{DoorAperture, FRAME_M},
+    scene::{Camera, Scene},
+};
 use anyhow::{bail, ensure, Context, Result};
 use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, Vec2, Vec3};
@@ -200,6 +203,19 @@ pub(crate) fn xy(point: LngLat, origin: [f64; 2]) -> Result<DVec2> {
 
 const MAX_FLOOR_POINTS: usize = 65_536;
 const SLAB_HEIGHT: f32 = 0.18;
+// 0/1 still select the old part endpoints. Other values encode exact
+// height offsets above a registered floor, in tenths of a millimetre.
+const EXTRA_HEIGHT_SCALE: f32 = 10_000.;
+fn offset_z(m: f64) -> u32 {
+    2 + (m * f64::from(EXTRA_HEIGHT_SCALE)).round() as u32
+}
+fn floor_vertex_z(alt: [f32; 4], top: u32) -> f32 {
+    if top < 2 {
+        alt[top as usize]
+    } else {
+        alt[0] + (top - 2) as f32 / EXTRA_HEIGHT_SCALE
+    }
+}
 pub(crate) const LID_MAX_RISE: f32 = 22.;
 pub(crate) const LID_VISIBLE: f32 = 0.01;
 
@@ -237,6 +253,7 @@ pub(crate) struct FloorMesh {
     height: f32,
     storey: f32,
     room_wall: f32,
+    registered_floor: bool,
     pub base: f32,
     pub lift: f32,
     pub lid: f32,
@@ -273,6 +290,24 @@ impl FloorMesh {
         );
         let storey = height / levels as f32;
         let room_wall = (storey * 0.42).max(1.3);
+        let registry = scene.manifest.doors.as_ref();
+        let floor_apertures: Vec<_> = registry
+            .into_iter()
+            .flat_map(|r| &r.apertures)
+            .filter(|d| d.building == input.building && d.level == input.level as i32)
+            .collect();
+        let registered_base = floor_apertures
+            .first()
+            .map(|d| d.base_m as f32 - building_base);
+        if let Some(base) = registered_base {
+            ensure!(
+                (-0.01..=height).contains(&base)
+                    && floor_apertures
+                        .iter()
+                        .all(|d| (d.base_m as f32 - building_base - base).abs() <= 0.01),
+                "inconsistent registered overlay floor height"
+            );
+        }
         let mut f = Self {
             vertices: Vec::new(),
             solid_count: 0,
@@ -286,7 +321,10 @@ impl FloorMesh {
             height,
             storey,
             room_wall,
-            base: (input.level - 1) as f32 * storey,
+            registered_floor: registered_base.is_some(),
+            base: registered_base
+                .map(|b| b.max(0.))
+                .unwrap_or((input.level - 1) as f32 * storey),
             lift: 0.,
             lid: 0.,
         };
@@ -322,12 +360,33 @@ impl FloorMesh {
                 "empty or duplicate overlay room ID"
             );
             let i = f.room_ids.len() as u32;
-            f.extrude(
-                &PolygonSet::from_geo(&r.geometry, origin, 0.97, &mut budget)?,
-                rgb(&r.color)?,
-                Part::Room,
-                Some(i),
-            );
+            let apertures: Vec<_> = floor_apertures
+                .iter()
+                .copied()
+                .filter(|d| d.room.as_deref() == Some(r.id.as_str()))
+                .collect();
+            let fill = rgb(&r.color)?;
+            if let (Some(registry), false) = (registry, apertures.is_empty()) {
+                let shape = PolygonSet::from_geo(&r.geometry, origin, 1., &mut budget)?;
+                ensure!(
+                    apertures.iter().all(|d| shape.door_witnesses(d) == 1),
+                    "registered doorway does not match overlay room {}",
+                    r.id
+                );
+                let frame = rgb(&scene.manifest.materials[registry.materials.frame].base_color)?;
+                let leaf = rgb(&scene.manifest.materials[registry.materials.leaf].base_color)?;
+                f.extrude_with_doors(&shape, fill, Part::Room, Some(i), &apertures);
+                for d in apertures {
+                    f.door_boxes(d, [frame, leaf], i);
+                }
+            } else {
+                f.extrude(
+                    &PolygonSet::from_geo(&r.geometry, origin, 0.97, &mut budget)?,
+                    fill,
+                    Part::Room,
+                    Some(i),
+                );
+            }
             f.room_ids.push(r.id.clone());
             f.canonical_rooms.push(
                 scene
@@ -368,12 +427,22 @@ impl FloorMesh {
 
     pub fn heights(&self) -> [[f32; 4]; 5] {
         let z = self.building_base;
-        let top = z + self.base + SLAB_HEIGHT;
+        let at = z + self.base;
+        let bottom = if self.registered_floor {
+            at - SLAB_HEIGHT
+        } else {
+            at
+        };
+        let top = bottom + SLAB_HEIGHT;
         let lift = self.lift * LID_MAX_RISE;
         let lid_base = z + self.base + self.storey + lift;
         [
-            [z, z + self.base.max(0.01), 1., 0.],
-            [z + self.base, top, 1., 0.],
+            if self.registered_floor {
+                [z.min(bottom), bottom.max(z + 0.01), 1., 0.]
+            } else {
+                [z, z + self.base.max(0.01), 1., 0.]
+            },
+            [bottom, top, 1., 0.],
             [top, top + self.room_wall, 1., 0.],
             [top, top + self.room_wall * 0.5, 1., 0.],
             [
@@ -390,7 +459,14 @@ impl FloorMesh {
     }
 
     pub fn room_height_at(&self, base: Option<f32>) -> f32 {
-        self.building_base + base.unwrap_or(self.base) + SLAB_HEIGHT + self.room_wall
+        self.building_base
+            + base.unwrap_or(self.base)
+            + self.room_wall
+            + if self.registered_floor {
+                0.
+            } else {
+                SLAB_HEIGHT
+            }
     }
 
     pub fn restore_view(&mut self, other: &Self) {
@@ -401,6 +477,22 @@ impl FloorMesh {
     }
 
     fn extrude(&mut self, shape: &PolygonSet, color: [f32; 3], part: Part, id: Option<u32>) {
+        self.extrude_with_doors(shape, color, part, id, &[]);
+    }
+
+    fn extrude_with_doors(
+        &mut self,
+        shape: &PolygonSet,
+        color: [f32; 3],
+        part: Part,
+        id: Option<u32>,
+        doors: &[&DoorAperture],
+    ) {
+        let top = doors
+            .iter()
+            .map(|d| d.height_m + FRAME_M)
+            .reduce(f64::max)
+            .map_or(1, |h| offset_z(h.max(f64::from(self.room_wall))));
         let mut emit = |triangle: [(Vec2, u32); 3], normal: Vec3| {
             self.vertices.extend(triangle.map(|(xy, top)| FloorVertex {
                 xy: xy.to_array(),
@@ -417,7 +509,7 @@ impl FloorMesh {
                 if (b - a).perp_dot(c - a) < 0. {
                     std::mem::swap(&mut b, &mut c);
                 }
-                emit([(a, 1), (b, 1), (c, 1)], Vec3::Z);
+                emit([(a, top), (b, top), (c, top)], Vec3::Z);
                 if matches!(part, Part::Lid | Part::Slab) {
                     emit([(a, 0), (c, 0), (b, 0)], Vec3::NEG_Z);
                 }
@@ -429,9 +521,57 @@ impl FloorMesh {
                     let (a, b) = if forward { (a, b) } else { (b, a) };
                     let edge = b - a;
                     let outward = Vec2::new(edge.y, -edge.x).normalize_or_zero().extend(0.);
-                    emit([(a, 0), (b, 0), (b, 1)], outward);
-                    emit([(a, 0), (b, 1), (a, 1)], outward);
+                    let mut wall = |a, b, lo| {
+                        emit([(a, lo), (b, lo), (b, top)], outward);
+                        emit([(a, lo), (b, top), (a, top)], outward);
+                    };
+                    let mut splits: Vec<_> = doors
+                        .iter()
+                        .filter_map(|d| {
+                            d.cut_on(a.as_dvec2(), b.as_dvec2())
+                                .map(|[l, r]| (l, r, d.height_m))
+                        })
+                        .collect();
+                    splits.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let length = edge.length();
+                    let mut prev = a;
+                    for (lo, hi, height) in splits {
+                        let wide = a + edge * (lo as f32 / length);
+                        let narrow = a + edge * (hi as f32 / length);
+                        wall(prev, wide, 0);
+                        wall(wide, narrow, offset_z(height));
+                        prev = narrow;
+                    }
+                    wall(prev, b, 0);
                 }
+            }
+        }
+    }
+
+    fn door_boxes(&mut self, d: &DoorAperture, colors: [[f32; 3]; 2], id: u32) {
+        for piece in d.boxes() {
+            let ring = d.box_plan(piece).map(|p| p.as_vec2());
+            let [low, high] = piece.up.map(offset_z);
+            let mut tri = |t: [(Vec2, u32); 3], n: Vec3| {
+                self.vertices.extend(t.map(|(xy, top)| FloorVertex {
+                    xy: xy.to_array(),
+                    top,
+                    color: colors[usize::from(piece.is_leaf)],
+                    part: Part::Room as u32,
+                    normal: n.to_array(),
+                }));
+                self.room.push(Some(id));
+            };
+            for (a, b, c) in [(ring[0], ring[1], ring[2]), (ring[0], ring[2], ring[3])] {
+                tri([(a, high), (b, high), (c, high)], Vec3::Z);
+                tri([(a, low), (c, low), (b, low)], Vec3::NEG_Z);
+            }
+            for (i, a) in ring.into_iter().enumerate() {
+                let b = ring[(i + 1) % 4];
+                let dir = b - a;
+                let out = Vec2::new(dir.y, -dir.x).normalize().extend(0.);
+                tri([(a, low), (b, low), (b, high)], out);
+                tri([(a, low), (b, high), (a, high)], out);
             }
         }
     }
@@ -449,7 +589,7 @@ impl FloorMesh {
             .filter(|(t, _)| t[0].part != Part::Lid as u32 || self.lid > LID_VISIBLE)
             .filter_map(|(t, &id)| {
                 let point = |v: FloorVertex| {
-                    Vec2::from_array(v.xy).extend(heights[v.part as usize][v.top as usize])
+                    Vec2::from_array(v.xy).extend(floor_vertex_z(heights[v.part as usize], v.top))
                 };
                 let a = point(t[0]);
                 let (e1, e2) = (point(t[1]) - a, point(t[2]) - a);
@@ -490,6 +630,26 @@ fn signed_area(ring: &[Vec2]) -> f64 {
         * 0.5
 }
 impl PolygonSet {
+    fn door_witnesses(&self, d: &DoorAperture) -> usize {
+        let [left, right] = d.ends();
+        let mut hits = 0;
+        for p in &self.0 {
+            for (i, ring) in p.rings.iter().enumerate() {
+                let pts = &p.points[ring.clone()];
+                let forward = (signed_area(pts) > 0.) == (i == 0);
+                for (&a, &b) in pts.iter().zip(pts.iter().cycle().skip(1)) {
+                    let (a, b) = if forward { (a, b) } else { (b, a) };
+                    if (b - a).as_dvec2().dot(right - left) > 0.
+                        && d.cut_on(a.as_dvec2(), b.as_dvec2()).is_some()
+                    {
+                        hits += 1;
+                    }
+                }
+            }
+        }
+        hits
+    }
+
     fn from_geo(
         shape: &FloorGeometry,
         origin: [f64; 2],
@@ -638,10 +798,24 @@ impl RouteGeometry {
         let mut inside: [Vec<RouteSegment>; 2] = Default::default();
         let origin = scene.overlay_origin()?;
         let mut budget = MAX_ROUTE_VERTICES;
-        let paths = input.routes.iter().map(|line| line.iter().cloned()
-            .map(|p| p.local(origin)).collect::<Result<Vec<_>>>()).collect::<Result<Vec<_>>>()?;
-        let Some((lo, hi)) = paths.iter().flatten().map(|p| (p.0,p.0))
-            .reduce(|(lo, hi),(p,_)| (lo.min(p),hi.max(p))) else { return Ok(None); };
+        let paths = input
+            .routes
+            .iter()
+            .map(|line| {
+                line.iter()
+                    .cloned()
+                    .map(|p| p.local(origin))
+                    .collect::<Result<Vec<_>>>()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let Some((lo, hi)) = paths
+            .iter()
+            .flatten()
+            .map(|p| (p.0, p.0))
+            .reduce(|(lo, hi), (p, _)| (lo.min(p), hi.max(p)))
+        else {
+            return Ok(None);
+        };
         let scope = bounds(lo, hi, ROUTE_MARGIN_M);
         let tiles = scene.overlay_walk_tiles(scope);
         let terrain = scene.overlay_walk_surface(scope, &tiles);
@@ -835,7 +1009,8 @@ mod tests {
     #[test]
     fn projected_metres_match_the_browser_and_a_real_floor_keeps_both_voids() {
         let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/teaching4-overlay.json")).unwrap();
+            serde_json::from_str(include_str!("../../tests/fixtures/teaching4-overlay.json"))
+                .unwrap();
         let floor: FloorInput = serde_json::from_value(fixture["floor"].clone()).unwrap();
         let origin = [681900., 3554700.];
         let [x, y] = xy([118.93, 32.11], origin).unwrap().to_array();
@@ -930,20 +1105,29 @@ mod tests {
     fn streamed_bridge_support_stays_above_the_eager_camera_water_plane() {
         let dir = std::path::PathBuf::from(std::env::var_os("TWIN_PACK_DIR").unwrap());
         let manifest: crate::scene::Manifest =
-            serde_json::from_reader(std::fs::File::open(dir.join("manifest.json")).unwrap()).unwrap();
+            serde_json::from_reader(std::fs::File::open(dir.join("manifest.json")).unwrap())
+                .unwrap();
         let mut pack = std::fs::File::open(dir.join("twin.pack")).unwrap();
         let eager = manifest.eager.read(&mut pack).unwrap();
         let mut scene = Scene::from_manifest(manifest, &eager).unwrap();
         let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/teaching4-overlay.json")).unwrap();
+            serde_json::from_str(include_str!("../../tests/fixtures/teaching4-overlay.json"))
+                .unwrap();
         let bridge: Vec<LngLat> = serde_json::from_value(fixture["bridge"].clone()).unwrap();
-        let point = xy(bridge[3], scene.overlay_origin().unwrap()).unwrap().to_array();
+        let point = xy(bridge[3], scene.overlay_origin().unwrap())
+            .unwrap()
+            .to_array();
         let p = DVec2::from_array(point);
         let scope = bounds(p, p, 100.);
         let water = scene.terrain().height(point).unwrap();
         let before = scene.overlay_walk_surface(scope, &[]).height(point);
-        assert!(before.is_none_or(|z| z < water), "{before:?} at water {water}");
-        scene.set_palette(&scene.manifest.palette.span.read(&mut pack).unwrap()).unwrap();
+        assert!(
+            before.is_none_or(|z| z < water),
+            "{before:?} at water {water}"
+        );
+        scene
+            .set_palette(&scene.manifest.palette.span.read(&mut pack).unwrap())
+            .unwrap();
         for id in 0..scene.manifest.chunks.len() {
             let b = scene.manifest.chunks[id].bounds.map(f64::from);
             if b[0] <= scope[2] && b[2] >= scope[0] && b[1] <= scope[3] && b[3] >= scope[1] {
@@ -952,11 +1136,19 @@ mod tests {
             }
         }
         let tiles = scene.overlay_walk_tiles(scope);
-        let deck = scene.overlay_walk_surface(scope, &tiles).height(point).unwrap();
-        assert!(deck >= water + 0.28, "route deck {deck} above eager water {water}");
-        assert!((deck-fixture["bridgeDeckHeightM"].as_f64().unwrap()).abs()<0.03);
+        let deck = scene
+            .overlay_walk_surface(scope, &tiles)
+            .height(point)
+            .unwrap();
+        assert!(
+            deck >= water + 0.28,
+            "route deck {deck} above eager water {water}"
+        );
+        assert!((deck - fixture["bridgeDeckHeightM"].as_f64().unwrap()).abs() < 0.03);
         assert_eq!(scene.terrain().height(point), Some(water));
-        println!("authored bridge node: eager={water:.6} m, deck={deck:.6} m, relevant tiles={tiles:?}");
+        println!(
+            "authored bridge node: eager={water:.6} m, deck={deck:.6} m, relevant tiles={tiles:?}"
+        );
     }
 
     #[test]

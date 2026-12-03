@@ -88,6 +88,7 @@ pub struct Manifest {
     pub materials: Vec<Material>,
     pub origin_easting_northing: Option<[f64; 2]>,
     pub origin_lonlat: Option<[f64; 2]>,
+    pub doors: Option<crate::doors::DoorRegistry>,
 }
 impl Manifest {
     pub fn pack_size(&self) -> Result<u64> {
@@ -95,6 +96,9 @@ impl Manifest {
             self.format == "njupt-twin/2" && self.pack == "twin.pack" && self.materials.len() <= 64,
             "unsupported scene manifest, expected njupt-twin/2"
         );
+        if let Some(doors) = &self.doors {
+            doors.validate(&self.buildings, &self.rooms, self.materials.len())?;
+        }
         ensure!(self.eager.offset == 0, "invalid eager descriptor");
         ensure!(
             self.palette.span.offset == self.eager.end()? && self.palette.count <= 65_536,

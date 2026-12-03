@@ -151,7 +151,7 @@ struct Transit {
 #[derive(PartialEq, Eq)]
 enum PassageAttempt {
     Approach,
-    NoStairLanding,
+    NoSafeLanding,
     Started,
 }
 
@@ -449,7 +449,12 @@ impl WalkController {
         self.try_passage(world, c, exit_heading) == PassageAttempt::Started
     }
 
-    fn try_passage(&mut self, world: &WalkWorld, c: Connector, exit_heading: DVec2) -> PassageAttempt {
+    fn try_passage(
+        &mut self,
+        world: &WalkWorld,
+        c: Connector,
+        exit_heading: DVec2,
+    ) -> PassageAttempt {
         let Some(foot) = self.foot else {
             return PassageAttempt::Approach;
         };
@@ -459,37 +464,68 @@ impl WalkController {
         if a.xy().distance(foot.xy()) > self.settings.body_radius_m + 0.22 {
             return PassageAttempt::Approach;
         }
-        let Some(entry) = world.stage(a, foot.xy(), self.settings.body_radius_m) else {
-            return PassageAttempt::Approach;
+        let radius = self.settings.body_radius_m;
+        let reachable = |entry: Foot| {
+            entry.xy().distance(foot.xy()) <= 0.18
+                && self
+                    .move_foot(world, foot, entry.xy() - foot.xy())
+                    .xy()
+                    .distance(entry.xy())
+                    <= 0.022
         };
-        if entry.xy().distance(foot.xy()) > 0.18
-            || self
-                .move_foot(world, foot, entry.xy() - foot.xy())
-                .xy()
-                .distance(entry.xy())
-                > 0.022
-        {
-            return PassageAttempt::Approach;
-        }
-        let Some(destination) = world.stage(b, exit_heading, self.settings.body_radius_m).or_else(|| {
-            if c.kind != PassageKind::Stairs { return None; }
-            world.refined_stair_exit(b, exit_heading, self.settings.body_radius_m, c.lift_center?)
-        }) else {
-            return if c.kind == PassageKind::Stairs {
-                PassageAttempt::NoStairLanding
-            } else {
-                PassageAttempt::Approach
+        let (destination, track) = if let Some(threshold) = c.threshold {
+            let Some([entry, near, far, destination]) = world.threshold_path(
+                threshold,
+                a,
+                b,
+                radius,
+                self.settings.maximum_grade,
+                self.settings.maximum_step_m,
+            ) else {
+                return PassageAttempt::NoSafeLanding;
             };
-        };
-        let mut track = vec![entry.position, a.position];
-        if let Some(center) = c.lift_center {
-            if c.kind == PassageKind::Lift {
-                track.extend([center.extend(a.position.z), center.extend(b.position.z)]);
-            } else {
-                track.push(center.extend((a.position.z + b.position.z) * 0.5));
+            if !reachable(entry) {
+                return PassageAttempt::Approach;
             }
-        }
-        track.extend([b.position, destination.position]);
+            (
+                destination,
+                vec![
+                    entry.position,
+                    near.position,
+                    far.position,
+                    destination.position,
+                ],
+            )
+        } else {
+            let Some(entry) = world.stage(a, foot.xy(), radius) else {
+                return PassageAttempt::Approach;
+            };
+            if !reachable(entry) {
+                return PassageAttempt::Approach;
+            }
+            let Some(destination) = world.stage(b, exit_heading, radius).or_else(|| {
+                if c.kind != PassageKind::Stairs {
+                    return None;
+                }
+                world.refined_stair_exit(b, exit_heading, radius, c.lift_center?)
+            }) else {
+                return if c.kind == PassageKind::Stairs {
+                    PassageAttempt::NoSafeLanding
+                } else {
+                    PassageAttempt::Approach
+                };
+            };
+            let mut track = vec![entry.position, a.position];
+            if let Some(center) = c.lift_center {
+                if c.kind == PassageKind::Lift {
+                    track.extend([center.extend(a.position.z), center.extend(b.position.z)]);
+                } else {
+                    track.push(center.extend((a.position.z + b.position.z) * 0.5));
+                }
+            }
+            track.extend([b.position, destination.position]);
+            (destination, track)
+        };
         self.transit = Some(Transit {
             track,
             index: 0,
@@ -633,15 +669,18 @@ impl WalkController {
                 // When the destination is the source of the next typed
                 // crossing, keep it to enter that crossing from this landing.
                 // The guide and passage geometry are otherwise unmodified.
-                let transfers_again = path.waypoints.get(index + 2).is_some_and(|p| p.layer != b.layer);
+                let transfers_again = path
+                    .waypoints
+                    .get(index + 2)
+                    .is_some_and(|p| p.layer != b.layer);
                 match self.try_passage(world, c, heading) {
                     PassageAttempt::Started => {
-                        self.path.as_mut().unwrap().next = index + if transfers_again { 1 } else { 2 };
+                        self.path.as_mut().unwrap().next =
+                            index + if transfers_again { 1 } else { 2 };
                         return Some(DVec2::ZERO);
                     }
-                    PassageAttempt::NoStairLanding => {
-                        // The authored indoor geometry is immutable for this
-                        // route. Do not repeat a finite failed exit search at
+                    PassageAttempt::NoSafeLanding => {
+                        // Do not repeat a proven unsafe threshold/landing at
                         // every physics substep after reaching the entry.
                         self.path = None;
                         self.progress = WalkProgress::Blocked;
@@ -649,8 +688,13 @@ impl WalkController {
                     }
                     PassageAttempt::Approach => {}
                 }
-                let anchor = world.stage(a, foot.xy(), self.settings.body_radius_m)?;
-                return Some(anchor.xy() - foot.xy());
+                let radius = self.settings.body_radius_m;
+                let anchor = if let Some(threshold) = c.threshold {
+                    threshold.positions(radius)[if a.layer == 0 { 0 } else { 2 }]
+                } else {
+                    world.stage(a, foot.xy(), radius)?.xy()
+                };
+                return Some(anchor - foot.xy());
             }
             let offset = local - foot.xy();
             let near = if !world.can_stand(layer, local, self.settings.body_radius_m) {

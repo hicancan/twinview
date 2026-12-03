@@ -274,19 +274,69 @@ impl Terrain {
         grade: f64,
         max_step: f64,
     ) -> bool {
-        let n = edge.forward;
+        self.strip_lanes(
+            edge.point,
+            edge.forward,
+            depth,
+            radius,
+            reference_z,
+            |a, b| {
+                self.walk_trace(a, b, reference_z, grade, max_step)
+                    .and_then(|o| o.step)
+                    .is_some_and(|s| {
+                        s.rise.signum() == edge.rise.signum()
+                            && (s.rise - edge.rise).abs() < 0.04
+                            && (s.point - (a + b) * 0.5).dot(edge.forward).abs() < depth * 0.34
+                    })
+            },
+        )
+    }
+
+    pub(crate) fn dry_door_approach(
+        &self,
+        from: DVec2,
+        at: DVec2,
+        radius: f64,
+        z: f64,
+        grade: f64,
+        max_step: f64,
+    ) -> bool {
+        let d = from.distance(at);
+        d > 0.
+            && self.strip_lanes(
+                (from + at) * 0.5,
+                (at - from) / d,
+                d * 0.5,
+                radius,
+                z,
+                |a, b| {
+                    self.walk_trace(a, b, z, grade, max_step)
+                        .is_some_and(|track| (track.end_z - z).abs() <= max_step)
+                },
+            )
+    }
+
+    fn strip_lanes(
+        &self,
+        middle: DVec2,
+        n: DVec2,
+        depth: f64,
+        radius: f64,
+        reference_z: f64,
+        supported: impl Fn(DVec2, DVec2) -> bool,
+    ) -> bool {
         let t = n.perp();
         let r = radius.max(0.01);
         let half = n.abs() * depth + t.abs() * r;
-        let a = edge.point - half;
-        let b = edge.point + half;
+        let a = middle - half;
+        let b = middle + half;
         let mut corners = Vec::with_capacity(64);
         let mut lines = Vec::with_capacity(64);
         let mut selected = 0;
         for face in self.faces_in([a.x, a.y, b.x, b.y]) {
             // A non-ground overlay within the vertical band cannot be used
             // as a landing (nor masked by a lower floor passing beneath it).
-            let sample_mid = DVec3::new(edge.point.x, edge.point.y, reference_z);
+            let sample_mid = DVec3::new(middle.x, middle.y, reference_z);
             if face.bounds.max.z < reference_z - BAND_M || face.bounds.min.z > reference_z + BAND_M
             {
                 continue;
@@ -349,14 +399,8 @@ impl Terrain {
             return false;
         }
         let lane = |y: f64| {
-            let p = edge.point + t * y;
-            self.walk_trace(p - n * depth, p + n * depth, reference_z, grade, max_step)
-                .and_then(|o| o.step)
-                .is_some_and(|s| {
-                    s.rise.signum() == edge.rise.signum()
-                        && (s.rise - edge.rise).abs() < 0.04
-                        && (s.point - p).dot(n).abs() < depth * 0.34
-                })
+            let p = middle + t * y;
+            supported(p - n * depth, p + n * depth)
         };
         corners.iter().copied().all(lane) && corners.windows(2).all(|w| lane((w[0] + w[1]) * 0.5))
     }

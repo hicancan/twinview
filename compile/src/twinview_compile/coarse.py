@@ -7,7 +7,7 @@ from .mesh import Part, flat, walls
 OUTLINE_TOLERANCE_M = .65
 
 
-def coarse_parts(masses, wall, roof, *, clearance_soffit=False):
+def coarse_parts(masses, wall, roof, *, clearance_soffit=False, preserve_openings=False):
     # A cap and the supporting prism commonly share their entire outline. Extruding them
     # separately stores a hidden roof and a second set of walls for the final 30–40 cm.
     columns = {}
@@ -28,7 +28,9 @@ def coarse_parts(masses, wall, roof, *, clearance_soffit=False):
 
     parts = {}
     for (base, top), pieces in sorted(by_height.items()):
-        shape = union_all(pieces).simplify(OUTLINE_TOLERANCE_M, preserve_topology=True)
+        shape = union_all(pieces)
+        if not preserve_openings:
+            shape = shape.simplify(OUTLINE_TOLERANCE_M, preserve_topology=True)
         for poly in getattr(shape, 'geoms', [shape]):
             if poly.geom_type == 'Polygon' and poly.area > 0:
                 walls(parts.setdefault(wall, Part(wall)), poly, base, top)

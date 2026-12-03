@@ -23,7 +23,7 @@ from .site_furniture import campus_letter_sign, sign_alphabet, layout as furnitu
 from .sports import layout as sport_layout, tiled_faces
 from .terrain import Terrain
 from .labels import build_labels
-from . import ground_life, world_context
+from . import doors, ground_life, world_context
 from .pack import COARSE, NONE, Instance, Section, mesh_from, write
 
 CHUNK_M = 128.
@@ -109,6 +109,18 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     if unknown:
         raise SystemExit(f'grammar for buildings the map does not have: {sorted(unknown)}')
 
+    authored_doors = layers.get('doors', [])
+    apertures, held_doors = [], {}
+    if authored_doors:
+        apertures, held_doors = doors.resolve(
+            authored_doors, records=records, rooms=rooms, plates=plates, footprints=footprints,
+            masses=masses, bases=base_z, terrain=terrain, local=local,
+            storeys=storey_resolver or grammar_mod.storeys,
+        )
+    exterior_doors = defaultdict(list)
+    for row in apertures:
+        if 'entrance' in row:
+            exterior_doors[row['building']].append(row)
     # 1. build every building with a grammar
     built = {}
     for bid, g in grammars.items():
@@ -244,6 +256,32 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         g = grammars.get(bid, {})
         coarse = coarse_parts(masses[bid], g.get('wall', 'tile-white'), g.get('roof', {}).get('material', 'roof-membrane'),
                               clearance_soffit=g.get('map_clearance', False))
+        if rows := exterior_doors.get(bid):
+            candidate = coarse_parts(masses[bid], g.get('wall', 'tile-white'),
+                                     g.get('roof', {}).get('material', 'roof-membrane'),
+                                     clearance_soffit=g.get('map_clearance', False),
+                                     preserve_openings=True)
+            accepted = False
+            detail = built[bid].unique if bid in built else None
+            for door in rows:
+                cut = doors.cut_exterior(candidate, door, base_z[bid])
+                fine = doors.cut_exterior(detail, door, base_z[bid]) if detail is not None else None
+                # Independent component placements (canopies, louvers, plinth
+                # inserts) are evidence to keep, not geometry to trim out.
+                if cut is None or (detail is not None and fine is None) or (
+                    bid in built and any(
+                        doors.component_blocks(parts_of(key_of(pl, g.get('wall', 'tile-white'))),
+                                               pl, door, base_z[bid])
+                        for pl in built[bid].placements
+                    )
+                ):
+                    held_doors[door['id']] = 'compiled_shell_or_component_obstructs_opening'
+                    continue
+                candidate, detail, accepted = cut, fine, True
+            if accepted:
+                coarse = candidate
+                if bid in built:
+                    built[bid].unique = detail
         cx, cy = centres[bid]
         for material, part in sorted(coarse.items()):
             eager.instances.append(Instance(palette_count + len(eager.meshes), cx, cy, base_z[bid], building=building_index[bid], flags=COARSE))
@@ -312,6 +350,14 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         'place_anchors': indoor_anchors(layers, records, masses, grammars, local, base_z) if indoor_anchors else [],
         'materials': [{'id': name, **vocabulary['materials'][name]} for name in sorted(vocabulary['materials'])],
     }
+    if authored_doors:
+        apertures = [row for row in apertures if row['id'] not in held_doors]
+        styles = next((v['materials'] for v in vocabulary['components'].values()
+                       if v['generator'] == 'classroom_doorlight'), {})
+        frame = material_ids.get(styles.get('frame'), material_ids.get('tile-white', 0))
+        leaf = material_ids.get(styles.get('leaf'), frame)
+        manifest['doors'] = {'format': doors.FORMAT, 'materials': {'frame': frame, 'leaf': leaf},
+                             'apertures': apertures}
     if terrain.active:
         manifest['vertical_datum'] = terrain.datum
     if labels:
@@ -323,8 +369,10 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     size = write(out, manifest, palette, eager, ordered)
     if world_report:
         world_report.parent.mkdir(parents=True, exist_ok=True)
-        world_report.write_text(json.dumps({'context': exterior.report, 'ground': life_report}, ensure_ascii=False, indent=2)+'\n',
-                                     encoding='utf-8')
+        report = {'context': exterior.report, 'ground': life_report}
+        if authored_doors:
+            report['doors'] = doors.report(apertures, held_doors)
+        world_report.write_text(json.dumps(report, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
     instances = sum(len(c[3].instances) for c in ordered)
     uncompressed = sum(r['raw_length'] for r in [manifest['eager'], manifest['palette'], *manifest['chunks']])
     print(f"twin: {len(built)} detailed buildings, {palette_count} palette meshes, {len(ordered)} chunks, "
