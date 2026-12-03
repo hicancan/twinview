@@ -2,7 +2,8 @@
 use crate::{
     look::{Crown, GeometryBudget, WaterPlane, CROWN_CARDS},
     night::NightGround,
-    overlay::{FloorInput, FloorMesh, PickedEntity, RouteGeometry, RouteInput},
+    overlay::{FloorInput, FloorMesh, PickedEntity, RouteGeometry, RouteInput, RouteStyle},
+    walk::{GroundGuide, WalkFrame, WalkWorld},
     overlay_gpu::OverlayGpu,
     scene::*,
     visibility::{PresentedDepth, Visibility, VisibilityQuery, MAX_VISIBILITY_POINTS},
@@ -70,6 +71,7 @@ pub struct Renderer {
     appearance: RoomAppearance,
     overlays: OverlayGpu,
     overlay_routes: Option<RouteInput>,
+    walk_vignette: f32,
     presentation: [f32; 4],
     frame: w::Buffer,
     lights: [w::Buffer; 2],
@@ -673,6 +675,7 @@ impl Renderer {
                 appearance: scene.appearance.clone(),
                 overlays,
                 overlay_routes: None,
+                walk_vignette: 0.,
                 presentation: [1.,0.,transparent_sky as u8 as f32,0.],
                 frame,
                 lights,
@@ -740,6 +743,28 @@ impl Renderer {
         self.overlay_routes = routes.is_some().then_some(input);
         self.overlays.set_routes(&self.device, routes);
         Ok(())
+    }
+
+    /// Install a walking route using the same styles and depth-aware support as the regular overlay.
+    /// Replacing only a turn marker does not rebuild or upload the route.
+    pub fn set_walk_guide(&mut self, scene: &Scene, guide: Option<&GroundGuide>, style: Option<RouteStyle>) -> Result<()> {
+        self.set_routes(scene, RouteInput {
+            routes: guide.map_or_else(Vec::new, |g| vec![g.path.clone()]),
+            chosen: 0, style,
+        })?;
+        if guide.is_none() { self.overlays.set_turn(&self.device,None); }
+        Ok(())
+    }
+
+    /// Use the controller's one camera for drawing and retain just its presentation data.
+    /// Passing None restores the normal resolve and removes the next-turn point.
+    pub fn set_walk_presentation(&mut self, frame: Option<&WalkFrame>) {
+        self.walk_vignette = frame.map_or(0., |f| f.vignette.clamp(0.,0.10));
+        let marker = frame.and_then(|f| f.next_turn)
+            .map(|p| p.position_m.map(|v| v as f32))
+            .filter(|xyz| xyz.iter().all(|v| v.is_finite()))
+            .map(|[x,y,z]| [x,y,z + 0.034]);
+        self.overlays.set_turn(&self.device,marker);
     }
 
     /// Pass display zoom and physical pixels per logical pixel independently of Camera.
@@ -864,6 +889,35 @@ impl Renderer {
             room: world.room.and_then(|i| scene.manifest.rooms.get(i as usize)).cloned(),
         })
     }
+    /// Same normalized top-left coordinates as the regular picker. At eye level
+    /// only a visible, registered panel can identify a room; wall hits retain the building.
+    pub fn pick_walk_entity(&self, scene: &Scene, world: &WalkWorld, frame: &WalkFrame,
+                            x: f32, y: f32) -> Option<PickedEntity> {
+        if !(0. ..=1.).contains(&x) || !(0. ..=1.).contains(&y) { return None; }
+        let cam = &frame.camera;
+        if frame.first_person_weight < 0.5 {
+            return self.pick_overlay_entity(scene,cam,x,y);
+        }
+        let primary = self.pick_world(cam,x,y);
+        let floor = self.pick_floor(cam,x,y,primary);
+        if let Some(layer) = frame.support.as_ref().and_then(|s| world.layer(s)) {
+            let model = crate::camera::CameraModel::from_scene(scene).ok()?;
+            let v = crate::camera::Viewport::pixels(cam.width,cam.height);
+            if let Some((origin, ray)) = model.local_ray(cam,v,[v.width*f64::from(x),v.height*f64::from(y)]) {
+                let forward = Quat::from_array(cam.quaternion).normalize() * Vec3::NEG_Z;
+                let unit = glam::DVec3::from_array(ray);
+                let dot = unit.dot(glam::DVec3::from_array(forward.to_array().map(f64::from))).max(0.1);
+                let near_distance = f64::from(cam.near_m()) / dot;
+                let limit = floor.map(|(_,depth,_)| depth).or_else(|| primary.map(|hit| hit.distance))
+                    .map_or(20., |depth| (f64::from(depth) + near_distance + 0.025).min(20.));
+                if let Some((door,_)) = world.hit_door(layer,glam::DVec3::from_array(origin),unit,limit) {
+                    return Some(PickedEntity { building:door.floor.building.clone(), room:Some(door.room.clone()) });
+                }
+            }
+        }
+        self.pick_overlay_entity(scene,cam,x,y).map(|mut hit| { hit.room = None; hit })
+    }
+
     pub fn geometry_budget(&self) -> GeometryBudget {
         let mut sum = GeometryBudget::default();
         for b in self.batches() {
@@ -1019,7 +1073,7 @@ impl Renderer {
                 reflected_vp: reflected_vp.to_cols_array(),
                 eye: eye.extend(1.).to_array(),
                 sun: sun.extend(0.).to_array(),
-                view: dir.extend(0.).to_array(),
+                view: dir.extend(self.walk_vignette).to_array(),
                 cascade: [split, overlap, 1.0 / SHADOW_SIZE as f32, far],
                 shadow_texel_m: [shadow[0].1, shadow[1].1, 0., 0.],
                 water: lake.map_or([0.; 4], |p| [p.level, 1., 0., 0.]),

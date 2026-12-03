@@ -157,8 +157,76 @@ export interface AttachOptions {
   interactive?: boolean;
 }
 
+/** A direct walk uses the current surface unless a nonzero level and its building are supplied. */
+export interface WalkTarget {
+  readonly position: LngLat;
+  readonly level?: number;
+  readonly building?: EntityId;
+}
+export type WalkSurface = {readonly kind: 'outdoors'} |
+  {readonly kind: 'floor'; readonly level: number; readonly building: EntityId};
+export interface WalkSettings {
+  eyeHeightM?: number;
+  mapHeightM?: number;
+  fieldOfViewDeg?: number;
+  bodyRadiusM?: number;
+  speedMS?: number;
+  boostMS?: number;
+  accelerationMS2?: number;
+  brakingMS2?: number;
+  lookTimeS?: number;
+  maximumGrade?: number;
+  maximumStepM?: number;
+  liftSpeedMS?: number;
+}
+export interface RegisteredRoomDoor {
+  readonly floor: {readonly building: EntityId; readonly level: number};
+  readonly room: EntityId;
+  /** Two registered panel endpoints in campus-local metres. An inferred routing point is not a panel. */
+  readonly ends: readonly [readonly [number, number], readonly [number, number]];
+  readonly heightM: number;
+}
+export interface WalkWorldSources {
+  /** Existing authored JSON artifacts, either decoded or as UTF-8 JSON strings. */
+  readonly entities: string | readonly unknown[];
+  readonly indoor: string | Readonly<Record<string, unknown>>;
+  readonly network: string | object;
+  readonly settings?: WalkSettings;
+  readonly doors?: readonly RegisteredRoomDoor[];
+  /** Optional supported location for resuming a session. Zoom still determines camera height. */
+  readonly start?: WalkTarget;
+}
+export interface WalkWorldInfo {
+  readonly floors: number;
+  readonly usablePassages: number;
+  readonly heldPassages: number;
+}
+export type WalkProgress =
+  | {readonly phase: 'idle' | 'walking' | 'arrived' | 'blocked'}
+  | {readonly phase: 'passage'; readonly via: 'door' | 'stairs' | 'lift'};
+export interface WalkState {
+  /** Physical support; null where the camera cannot descend to walking height. */
+  readonly support: WalkSurface | null;
+  readonly footM: readonly [number, number, number] | null;
+  readonly eyeOverSupportM: number;
+  readonly firstPersonWeight: number;
+  readonly vignette: number;
+  readonly progress: WalkProgress;
+  readonly nextTurn: {readonly positionM: readonly [number, number, number]} | null;
+}
+
 export interface Twinview {
   readonly input: DeviceInput;
+  /** Supply authored support. No mode is set; zooming lowers the single camera. */
+  setWalkWorld(sources: WalkWorldSources): WalkWorldInfo;
+  setWalkWorld(sources: null): null;
+  /** Return false if a direct walk would cross a wall or unsupported surface. */
+  walkTo(target: WalkTarget | LngLat): boolean;
+  /** Follow an existing Wayfind path and reuse the route overlay's paint. */
+  follow(path: readonly RoutePoint[], style?: RouteStyle): void;
+  stopWalking(): void;
+  getWalkState(): WalkState | null;
+  onWalk(callback: (state: WalkState) => void): () => void;
   readonly scene: Readonly<{
     buildings: readonly EntityId[];
     rooms: readonly EntityId[];

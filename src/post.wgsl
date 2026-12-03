@@ -195,14 +195,16 @@ fn morning_surface(display:vec3<f32>, category:f32, amount:f32)->vec3<f32> {
     }
     color+=bloom*0.032;
     let mapped=aces(color*exposure);
+    // Only the user-requested speed comfort effect affects the presented image.
+    let vignette=1.-f.view.w*smoothstep(.57,1.30,length((p-.5)*2.));
     // Keep the existing daylight resolve without low-light remapping.
     if low_light<=0. && sunrise_fill<=0. && f.presentation.w<.5 {
-        return vec4<f32>(select(mapped,display_rgb(mapped),f.screen.w>.5),1.);
+        return vec4<f32>(select(mapped,display_rgb(mapped),f.screen.w>.5)*vignette,1.);
     }
     var display=night_contrast(display_rgb(mapped),pixel.a,low_light);
     if sunrise_fill>0. {display=morning_surface(display,pixel.a,sunrise_fill);}
     if f.presentation.w>.5 {
         display=mix(vec3<f32>(luma(display)),display,.70)*select(.70,.67,pixel.a<.5);
     }
-    return vec4<f32>(select(linear_rgb(display),display,f.screen.w>.5),1.);
+    return vec4<f32>(select(linear_rgb(display),display,f.screen.w>.5)*vignette,1.);
 }

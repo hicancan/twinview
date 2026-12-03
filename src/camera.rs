@@ -196,6 +196,7 @@ struct Lens {
     rotation: DQuat,
     center: DVec2,
     pixels: DVec2,
+    near: f64,
 }
 impl Lens {
     fn new(camera: &Camera, viewport: Viewport) -> Self {
@@ -210,6 +211,7 @@ impl Lens {
                 viewport.height * (1. + oy) / 2.,
             ),
             pixels: DVec2::new(viewport.width / aspect, viewport.height) * focal * 0.5,
+            near: f64::from(camera.near_m()),
         }
     }
     fn project(self, point: DVec3, near: f64, far: f64) -> Option<ProjectedPoint> {
@@ -313,7 +315,7 @@ impl<'s> CameraModel<'s> {
         let [x, y] = self.local_xy([lng, lat])?;
         Lens::new(camera, viewport).project(
             DVec3::new(x, y, z),
-            f64::from(Camera::NEAR_M),
+            f64::from(camera.near_m()),
             f64::from(Camera::FAR_M),
         )
     }
@@ -321,9 +323,18 @@ impl<'s> CameraModel<'s> {
         self.terrain.intersect(
             lens.eye,
             lens.direction(point),
-            f64::from(Camera::NEAR_M),
+            lens.near,
             f64::from(Camera::FAR_M),
         )
+    }
+    /// World-space camera ray for a logical canvas pixel.
+    pub fn local_ray(&self, camera: &Camera, viewport: Viewport, point: [f64; 2]) -> Option<([f64; 3], [f64; 3])> {
+        let p = DVec2::from_array(point);
+        if !p.is_finite() || viewport.check().is_err() || camera.check().is_err() {
+            return None;
+        }
+        let lens = Lens::new(camera, viewport);
+        Some((lens.eye.to_array(), lens.direction(p).normalize_or_zero().to_array()))
     }
     pub fn unproject(
         &self,
@@ -341,7 +352,7 @@ impl<'s> CameraModel<'s> {
             None => self.on_surface(lens, point)?,
             Some(z) if z.is_finite() => {
                 let p = lens.plane(point, z)?;
-                lens.project(p, f64::from(Camera::NEAR_M), f64::from(Camera::FAR_M))?;
+                lens.project(p, lens.near, f64::from(Camera::FAR_M))?;
                 p
             }
             _ => return None,
@@ -375,7 +386,7 @@ impl<'s> CameraModel<'s> {
                 ..*to
             };
             let lens = Lens::new(&self.scene_camera(&pose, viewport).ok()?, viewport);
-            let p = lens.project(hit, f64::from(Camera::NEAR_M), f64::from(Camera::FAR_M))?;
+            let p = lens.project(hit, lens.near, f64::from(Camera::FAR_M))?;
             Some((pose, DVec2::new(p.x, p.y) - points[1]))
         };
         let step = (max_move * 0.0002).clamp(0.02, 0.5);

@@ -61,4 +61,6 @@ To combine the browser and native receipts, run the following from this director
 python tests/collect_metrics.py --data "$TWIN_DATA" --distribution results/distribution.json --browser results/browser --native results/native.json --scene-revision SCENE_COMMIT --renderer-revision RENDERER_COMMIT --output results/metrics.json
 ```
 
+For opt-in continuous-height walking using authored scene and route data, see [Walking](WALKING.md).
+
 The offline Android host and its build instructions live in [android/](android/README.md). A desktop browser or native desktop benchmark does not measure phone performance.

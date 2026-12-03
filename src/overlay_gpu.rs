@@ -70,6 +70,7 @@ pub(crate) struct OverlayGpu {
     groups: [w::BindGroup; ROUTE_PAINTS],
     format_srgb: bool,
     route: Option<GpuRoute>,
+    turn: Option<([f32; 3], Vertices)>,
     floor_vertices: Option<Vertices>,
     pub floor: Option<FloorMesh>,
     zoom: f32,
@@ -239,6 +240,7 @@ impl OverlayGpu {
             groups,
             format_srgb: format.is_srgb(),
             route: None,
+            turn: None,
             floor_vertices: None,
             floor: None,
             zoom: 17.2,
@@ -263,6 +265,16 @@ impl OverlayGpu {
             scope: geo.scope,
             tiles: geo.tiles,
         });
+    }
+
+    pub fn set_turn(&mut self, device: &w::Device, position: Option<[f32; 3]>) {
+        if self.turn.as_ref().map(|t| t.0) != position {
+            self.turn = position.and_then(|p| {
+                // A zero-length line uses the shared antialiased end cap.
+                let cap = [RouteSegment { start:p, end:p }];
+                Vertices::new(device,&cap).map(|v| (p,v))
+            });
+        }
     }
 
     pub fn route_tiles_changed(&self, scene: &crate::scene::Scene) -> bool {
@@ -362,6 +374,14 @@ impl OverlayGpu {
                     pass.draw(0..6, 0..v.count);
                     count += 1;
                 }
+            }
+            if let Some((_, marker)) = &self.turn {
+                // Use the selected route's existing casing color as the turn point.
+                pass.set_pipeline(&self.indoor_pipeline);
+                pass.set_bind_group(0,&self.groups[1],&[]);
+                marker.bind(pass);
+                pass.draw(0..6,0..1);
+                count += 1;
             }
         }
         count

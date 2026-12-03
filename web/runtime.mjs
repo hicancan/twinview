@@ -12,6 +12,15 @@ function unit(value, name) {
   return value;
 }
 const noHit = () => ({building:null,room:null});
+const emptyIntent = Object.freeze({
+  map:[], walk:{moveAxis:[0,0],lookDegrees:[0,0],boost:false,floorStep:0,groundTap:null},
+  joystick:null, active:false, pending:false, interrupted:false,
+});
+function encoded(value, label) {
+  if (typeof value === 'string') return value;
+  if (!value || typeof value !== 'object') throw new TypeError(`expected ${label} JSON`);
+  return JSON.stringify(value);
+}
 export function createRuntime({canvas,viewer,manifest,reader,transport,variant,backend,adapter,
   camera: initialCamera,cameraLimits,bindInput,env}) {
   const origin = [...manifest.origin_easting_northing];
@@ -31,6 +40,8 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
   let dark = false, flatten = 1, fade = 0, gradeDirty = false, buildingViewDirty = false;
 
   let routesActive = false, routeViewport;
+  let walking = null, walkInput = null;
+  const walkListeners = new Set();
   function routeView() {
     if (!routesActive) return;
     const {zoom} = camera.api.getCamera();
@@ -50,12 +61,24 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       if (canvas.width !== next.pxW) canvas.width = next.pxW;
       if (canvas.height !== next.pxH) canvas.height = next.pxH;
       sceneJSON = null;
+      if (walking) walking.camera = null;
     }
     return size;
   }
   const camera = createCameraController({
     initial:{center:shiftCenter(manifest.origin_lonlat,-40,-545),zoom:17.2,bearing:0,pitch:51},
-    camera:initialCamera,cameraLimits,viewer,verify,changed:()=>{ sceneJSON=null; },
+    camera:initialCamera,cameraLimits,viewer,verify,changed:source=>{
+      sceneJSON=null;
+      if (walking && source !== 'walking') walking.camera=null;
+    },
+    walkActive:()=>walking !== null,
+    walkWeight:()=>walking
+      ? viewer.walk_weight(JSON.stringify(camera.walkingView(measure()))) : undefined,
+    walkInput:frame=>{
+      if (!walking) return false;
+      walkInput=frame;
+      return true;
+    },
     size:measure,prepared:()=>{ prepare(); return {model:sceneJSON,size}; },
     refresh:()=>{ env.measure?.(); measure(); },
     presented:(x,y)=>{
@@ -68,8 +91,34 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
   function prepare() {
     measure();
     if (!sceneJSON) {
-      sceneJSON = camera.model(size);
+      sceneJSON = walking?.camera ?? camera.model(size);
       toScreen = projection(JSON.parse(sceneJSON),size.cssW,size.cssH);
+    }
+  }
+  function stepWalking(now) {
+    if (!walking) return null;
+    const before = walking.clock;
+    walking.clock = now;
+    const intent = walkInput ?? emptyIntent;
+    walkInput = null;
+    const {limits,...view} = camera.walkingView(measure());
+    const result = JSON.parse(viewer.step_walk(JSON.stringify({
+      view, limits, input:intent, elapsedS: before == null ? 0 : Math.max(0,(now-before)/1000),
+    })));
+    walking.camera=JSON.stringify(result.camera);
+    sceneJSON=null;
+    const active = intent.active || ['walking','passage'].includes(result.progress.phase)
+      || intent.walk.moveAxis.some(x=>x!==0) || intent.walk.lookDegrees.some(x=>x!==0);
+    camera.adoptWalk(result.pose,active);
+    if (intent.walk.groundTap && active) routesActive=true;
+    return result;
+  }
+  function publishWalk(result) {
+    if (!result || !walking) return;
+    const {camera:resolved,pose,...details}=result;
+    walking.last=Object.freeze(details);
+    for (const callback of walkListeners) {
+      try { callback(walking.last); } catch (e) { env.report(e); }
     }
   }
   function notify(now) {
@@ -114,6 +163,8 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
     try {
       camera.tick(now);
       if (dead) return;
+      const walkingFrame=stepWalking(now);
+      if (dead) return;
       prepare();
       if (nextHidden) {
         viewer.set_hidden(Uint32Array.from(nextHidden));
@@ -141,6 +192,8 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       // The caller can call setCamera 120 times/s, but this is the only work site.
       viewer.frame(sceneJSON,time,Math.max(0,(now-started)/1000));
       drawnJSON = sceneJSON;
+      publishWalk(walkingFrame);
+      if (dead) return;
       labelDepth.tick();
       if (initial) return;
       if (presentedId !== null && firstDetail === null && viewer.detail_in_view(presentedId,drawnJSON)) {
@@ -176,11 +229,55 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
     labelDepth.dispose();
     viewer.free?.();
     listeners.clear();
+    walkListeners.clear();
   }
   const api = {
     scene: Object.freeze({buildings,rooms,origin:Object.freeze(origin)}),
     ...camera.api,
     ...(input ? {input:input.api} : {}),
+    setWalkWorld(sources) {
+      verify();
+      if (sources === null) {
+        if (walking) viewer.clear_walk();
+        walking=null; walkInput=null; sceneJSON=null;
+        return null;
+      }
+      if (!sources || typeof sources !== 'object' || Array.isArray(sources)) throw new TypeError('expected authored walking data');
+      const result = JSON.parse(viewer.configure_walk(
+        encoded(sources.entities,'entities'), encoded(sources.indoor,'indoor'), encoded(sources.network,'Wayfind graph v2'),
+        JSON.stringify({settings:sources.settings,doors:sources.doors,start:sources.start}),
+      ));
+      walking={clock:null,camera:null,last:null};
+      if (sources.start) camera.api.jumpTo({center:sources.start.position});
+      walkInput=null; sceneJSON=null;
+      return Object.freeze(result);
+    },
+    walkTo(target) {
+      verify();
+      if (!walking) throw Error('No authored walking world');
+      const value = Array.isArray(target) ? {position:target} : target;
+      const accepted=viewer.walk_to(encoded(value,'walking target'));
+      if (accepted) routesActive=true;
+      return accepted;
+    },
+    follow(route,style) {
+      verify();
+      if (!walking) throw Error('No authored walking world');
+      if (!Array.isArray(route)) throw new TypeError('expected a Wayfind route path');
+      viewer.follow_route(JSON.stringify(route),JSON.stringify(style ?? null));
+      routesActive=true;
+    },
+    stopWalking() {
+      verify();
+      if (walking) viewer.stop_walking();
+    },
+    getWalkState() { verify(); return walking?.last ?? null; },
+    onWalk(callback) {
+      verify();
+      if (typeof callback !== 'function') throw new TypeError('expected a walking callback');
+      walkListeners.add(callback);
+      return () => walkListeners.delete(callback);
+    },
     setTime(date) {
       verify();
       if (Object.prototype.toString.call(date) !== '[object Date]' || !Number.isFinite(date.getTime())) {

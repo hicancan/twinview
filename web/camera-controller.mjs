@@ -55,7 +55,7 @@ function checkLngLat(point) {
 }
 
 export function createCameraController({initial, camera, cameraLimits, viewer, verify, changed,
-  size, prepared, refresh, presented, now, reducedMotion, report}) {
+  size, prepared, refresh, presented, now, reducedMotion, report, walkInput, walkWeight, walkActive}) {
   let limits = boundedLimits(cameraLimits ?? {},hard);
   let current = updated(initial,camera ?? {},limits), motion = null, moving = false, input = null;
   const listeners = {move:new Set(), moveend:new Set(), click:new Set()};
@@ -68,10 +68,10 @@ export function createCameraController({initial, camera, cameraLimits, viewer, v
       }
     }
   }
-  function apply(next) {
+  function apply(next, source) {
     if (same(current,next)) return;
     current = next;
-    changed();
+    changed(source);
     moving = true;
     emit('move',{camera:copy(current)});
   }
@@ -201,12 +201,20 @@ export function createCameraController({initial, camera, cameraLimits, viewer, v
     off(type, callback) { verify(); eventSet(type).delete(callback); },
   };
   return {api,
+    walkingView({cssW:width,cssH:height,pxW:renderWidth,pxH:renderHeight}) {
+      return {pose:current,limits,width,height,renderWidth,renderHeight};
+    },
+    adoptWalk(next, active) {
+      apply(updated({...current,padding:undefined},next,limits),'walking');
+      if (!active && !motion) ended();
+    },
     model(measured) {
       return viewer.map_camera(JSON.stringify(current),measured.cssW,measured.cssH,measured.pxW,measured.pxH);
     },
     bind(bindInput) {
       input = bindInput?.({
-        read:()=>current, apply:adjusted, interrupt, end:()=>{if (!motion) ended();},
+        read:()=>current, apply:adjusted, interrupt, end:()=>{if (!motion && !walkActive?.()) ended();},
+        walkInput, walkWeight, walkActive,
         click: (x,y,originalEvent) => emit('click',{point:{x,y},lngLat:presented(x,y),originalEvent}),
       });
       return input;

@@ -170,11 +170,18 @@ impl Camera {
         );
         Ok(())
     }
+    /// Wide near-ground views retain the wall in front of the walking body.
+    /// The established orbit and diagnostic lenses keep their 0.5 m near plane.
+    pub fn near_m(&self) -> f32 {
+        let t = ((self.fov_v_deg - 58.) / 17.).clamp(0.,1.);
+        Self::NEAR_M + (0.075 - Self::NEAR_M) * t * t * (3. - 2. * t)
+    }
+
     pub fn vp(&self) -> Mat4 {
         let mut projection = Mat4::perspective_rh(
             self.fov_v_deg.to_radians(),
             self.width as f32 / self.height as f32,
-            Self::NEAR_M,
+            self.near_m(),
             Self::FAR_M,
         );
         projection.z_axis.x = -self.center_offset[0];

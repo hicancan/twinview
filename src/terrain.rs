@@ -169,6 +169,15 @@ impl Terrain {
         .map(|p| p.z)
     }
 
+    /// The highest represented support inside a local elevation band.
+    pub(crate) fn height_between(&self, [x, y]: [f64; 2], bottom: f64, top: f64) -> Option<f64> {
+        if ![x, y, bottom, top].iter().all(|v| v.is_finite()) || bottom >= top {
+            return None;
+        }
+        self.intersect(DVec3::new(x, y, top), DVec3::NEG_Z, 0., top - bottom)
+            .map(|p| p.z)
+    }
+
     pub(crate) fn intersect(
         &self,
         origin: DVec3,

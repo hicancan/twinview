@@ -11,6 +11,8 @@ use wasm_bindgen::prelude::*;
 mod camera_bridge;
 #[path = "browser_input.rs"]
 mod input_bridge;
+#[path = "browser_walk.rs"]
+mod walk_bridge;
 #[wasm_bindgen]
 pub fn supports_webgl() -> bool {
     cfg!(feature = "webgl-fallback")
@@ -26,6 +28,7 @@ pub struct Viewer {
     renderer: Renderer,
     scene: Scene,
     config: wgpu::SurfaceConfiguration,
+    walking: Option<walk_bridge::WalkingHost>,
     pending_floor: Option<Option<FloorMesh>>,
     pending_floor_view: Option<(f32, f32, Option<f32>)>,
     visibility: [Option<VisibilityQuery>; SLOT_COUNT],
@@ -70,6 +73,7 @@ impl Viewer {
             renderer,
             scene,
             config: config.ok_or_else(|| err("no surface configuration"))?,
+            walking: None,
             pending_floor: None,
             pending_floor_view: None,
             visibility: std::array::from_fn(|_| None),
@@ -112,6 +116,7 @@ impl Viewer {
     pub fn add(&mut self, idx: u32, bytes: &[u8]) -> Result<(), JsValue> {
         self.scene.add(idx as usize, bytes).map_err(err)?;
         self.renderer.reload(&self.scene);
+        if let Some(walk)=self.walking.as_mut() { walk.world.refresh_support(&self.scene); }
         Ok(())
     }
     pub fn lights(&mut self, ids: &[u32]) -> Result<(), JsValue> {
@@ -161,7 +166,9 @@ impl Viewer {
         self.renderer.set_building_view(flatten, fade).map_err(err)
     }
     pub fn set_routes(&mut self, json: &str) -> Result<(), JsValue> {
-        self.renderer.set_routes(&self.scene, serde_json::from_str(json).map_err(err)?).map_err(err)
+        self.renderer.set_routes(&self.scene, serde_json::from_str(json).map_err(err)?).map_err(err)?;
+        if let Some(walk)=self.walking.as_mut() { walk.owns_guide=false; }
+        Ok(())
     }
     pub fn set_route_view(&mut self, zoom: f32, pixel_ratio: f32) -> Result<(), JsValue> {
         self.renderer.set_route_view(zoom, pixel_ratio).map_err(err)
@@ -230,8 +237,14 @@ impl Viewer {
         if let Some((lift, lid, base)) = self.pending_floor_view.take() {
             self.renderer.set_floor_view(lift, lid, base).map_err(err)?;
         }
+        let mut walked = self.walking.as_mut().and_then(|w| w.pending.take());
+        if self.walking.as_ref().is_some_and(|w| !w.owns_guide) {
+            if let Some(f)=walked.as_mut() { f.next_turn=None; }
+        }
+        self.renderer.set_walk_presentation(walked.as_ref());
         let draws = self.renderer.draw(&view, &c, solar, t);
         frame.present();
+        if let Some(walk)=self.walking.as_mut() { walk.presented=walked; }
         Ok(draws)
     }
     pub fn pick(&self, json: &str, x: f32, y: f32) -> Result<Option<String>, JsValue> {
@@ -244,7 +257,11 @@ impl Viewer {
     pub fn pick_entity(&self, json: &str, x: f32, y: f32) -> Result<String, JsValue> {
         let c: Camera = serde_json::from_str(json).map_err(err)?;
         c.check().map_err(err)?;
-        let hit = self.renderer.pick_overlay_entity(&self.scene, &c, x, y);
+        let hit = if let Some((walk,view))=self.walking.as_ref().and_then(|w|w.presented.as_ref().map(|f|(w,f))) {
+            self.renderer.pick_walk_entity(&self.scene,&walk.world,view,x,y)
+        } else {
+            self.renderer.pick_overlay_entity(&self.scene, &c, x, y)
+        };
         let building = hit.as_ref().map(|h| &h.building);
         let room = hit.as_ref().and_then(|h| h.room.as_ref());
         Ok(serde_json::json!({ "building":building, "room":room }).to_string())

@@ -1,0 +1,280 @@
+//! Horizontal footprint predicates and swept-disc wall contact.
+use anyhow::{ensure, Result};
+use glam::DVec2;
+use serde::{Deserialize, Serialize};
+
+const EPS: f64 = 1e-8;
+const SKIN: f64 = 0.001;
+
+/// Local metre rings. The first ring is the exterior; subsequent rings are holes.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct WalkPolygon(pub Vec<Vec<[f64; 2]>>);
+
+#[derive(Clone, Copy)]
+struct Bounds {
+    low: DVec2,
+    high: DVec2,
+}
+impl Bounds {
+    fn from(a: DVec2, b: DVec2) -> Self {
+        Self {
+            low: a.min(b),
+            high: a.max(b),
+        }
+    }
+    fn expand(self, r: f64) -> Self {
+        Self {
+            low: self.low - r,
+            high: self.high + r,
+        }
+    }
+    fn sees(self, other: Self) -> bool {
+        self.low.cmple(other.high).all() && other.low.cmple(self.high).all()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Edge {
+    a: DVec2,
+    b: DVec2,
+    tangent: DVec2,
+    len: f64,
+    bounds: Bounds,
+}
+impl Edge {
+    fn new(a: DVec2, b: DVec2) -> Option<Self> {
+        let v = b - a;
+        let len = v.length();
+        (len > EPS).then(|| Self {
+            a,
+            b,
+            tangent: v / len,
+            len,
+            bounds: Bounds::from(a, b),
+        })
+    }
+    fn distance_sq(self, p: DVec2) -> f64 {
+        let t = (p - self.a).dot(self.tangent).clamp(0., self.len);
+        p.distance_squared(self.a + self.tangent * t)
+    }
+    fn hit(self, p: DVec2, delta: DVec2, radius: f64) -> Option<(f64, DVec2)> {
+        let span = Bounds::from(p, p + delta).expand(radius);
+        if !span.sees(self.bounds) {
+            return None;
+        }
+        let mut nearest = None;
+        let mut save = |t: f64, normal: DVec2| {
+            if (-EPS..=1.).contains(&t)
+                && delta.dot(normal) < -EPS
+                && nearest.is_none_or(|(best, _)| t < best)
+            {
+                nearest = Some((t.max(0.), normal));
+            }
+        };
+        let normal = self.tangent.perp();
+        let relative = p - self.a;
+        let normal_velocity = delta.dot(normal);
+        if normal_velocity.abs() > EPS {
+            for sign in [-1., 1.] {
+                let t = (sign * radius - relative.dot(normal)) / normal_velocity;
+                let lateral = (relative + delta * t).dot(self.tangent);
+                if (-EPS..=self.len + EPS).contains(&lateral) {
+                    save(t, sign * normal);
+                }
+            }
+        }
+        let speed_sq = delta.length_squared();
+        if speed_sq > EPS * EPS {
+            for end in [self.a, self.b] {
+                let relative = p - end;
+                let project = relative.dot(delta);
+                let c = relative.length_squared() - radius * radius;
+                let discr = project * project - speed_sq * c;
+                if discr >= 0. {
+                    let t = (-project - discr.sqrt()) / speed_sq;
+                    save(t, (relative + delta * t).normalize_or_zero());
+                }
+            }
+        }
+        nearest
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Polygon {
+    bounds: Bounds,
+    rings: Vec<Vec<Edge>>,
+}
+impl Polygon {
+    pub fn new(shape: WalkPolygon) -> Result<Self> {
+        ensure!(
+            !shape.0.is_empty() && shape.0.len() <= 1024,
+            "invalid walking polygon"
+        );
+        let mut rings = Vec::with_capacity(shape.0.len());
+        let mut bound = None;
+        for ring in shape.0 {
+            ensure!(
+                (3..=16_384).contains(&ring.len()),
+                "invalid walking ring length"
+            );
+            let points: Vec<_> = ring.into_iter().map(DVec2::from_array).collect();
+            ensure!(
+                points
+                    .iter()
+                    .all(|v| v.is_finite() && v.abs().max_element() <= 100_000.),
+                "walking polygon must use finite local metres"
+            );
+            let p0 = points[0];
+            let area = points
+                .iter()
+                .copied()
+                .zip(points.iter().copied().cycle().skip(1))
+                .map(|(a, b)| (a - p0).perp_dot(b - p0))
+                .sum::<f64>();
+            ensure!(area.abs() > 1e-6, "empty walking ring");
+            if bound.is_none() {
+                bound = Some(
+                    points
+                        .iter()
+                        .copied()
+                        .fold(Bounds { low: p0, high: p0 }, |b, p| Bounds {
+                            low: b.low.min(p),
+                            high: b.high.max(p),
+                        }),
+                );
+            }
+            rings.push(
+                points
+                    .iter()
+                    .copied()
+                    .zip(points.iter().copied().cycle().skip(1))
+                    .filter_map(|(a, b)| Edge::new(a, b))
+                    .collect(),
+            );
+        }
+        Ok(Self {
+            bounds: bound.unwrap(),
+            rings,
+        })
+    }
+    fn ring_contains(ring: &[Edge], p: DVec2) -> bool {
+        let mut inside = false;
+        for edge in ring {
+            let (a, b) = (edge.a, edge.b);
+            if edge.distance_sq(p) <= EPS * EPS {
+                return true;
+            }
+            if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y) {
+                inside = !inside;
+            }
+        }
+        inside
+    }
+    pub fn contains(&self, p: DVec2) -> bool {
+        self.bounds.sees(Bounds::from(p, p))
+            && Self::ring_contains(&self.rings[0], p)
+            && !self.rings[1..].iter().any(|r| Self::ring_contains(r, p))
+    }
+    pub fn gap(&self, p: DVec2) -> f64 {
+        if self.contains(p) {
+            0.
+        } else {
+            self.border_sq(p).sqrt()
+        }
+    }
+    fn border_sq(&self, p: DVec2) -> f64 {
+        self.rings
+            .iter()
+            .flatten()
+            .map(|e| e.distance_sq(p))
+            .fold(f64::INFINITY, f64::min)
+    }
+    pub fn center_hint(&self) -> DVec2 {
+        (self.bounds.low + self.bounds.high) * 0.5
+    }
+    pub fn edge_count(&self) -> usize {
+        self.rings.iter().map(Vec::len).sum()
+    }
+}
+
+pub(crate) struct Region {
+    allowed: Option<Vec<Polygon>>,
+    solids: Vec<Polygon>,
+}
+impl Region {
+    pub fn new(allowed: Option<Vec<WalkPolygon>>, solids: Vec<WalkPolygon>) -> Result<Self> {
+        let parse = |src: Vec<WalkPolygon>| {
+            src.into_iter()
+                .map(Polygon::new)
+                .collect::<Result<Vec<_>>>()
+        };
+        let allowed = allowed.map(parse).transpose()?;
+        let solids = parse(solids)?;
+        ensure!(
+            allowed
+                .iter()
+                .flatten()
+                .chain(&solids)
+                .map(Polygon::edge_count)
+                .sum::<usize>()
+                <= 150_000,
+            "walking boundary budget exceeded"
+        );
+        Ok(Self { allowed, solids })
+    }
+    pub fn clear(&self, p: DVec2, radius: f64) -> bool {
+        let pad = (radius - EPS).max(0.);
+        let r2 = pad * pad;
+        let bounds = Bounds::from(p, p).expand(radius);
+        self.allowed.as_ref().is_none_or(|polys| {
+            polys
+                .iter()
+                .any(|poly| poly.contains(p) && poly.border_sq(p) >= r2)
+        }) && self
+            .solids
+            .iter()
+            .all(|poly| !poly.bounds.sees(bounds) || (!poly.contains(p) && poly.border_sq(p) >= r2))
+    }
+    pub fn rim_gap(&self, p: DVec2) -> f64 {
+        self.allowed
+            .iter()
+            .flatten()
+            .map(|shape| shape.border_sq(p))
+            .fold(f64::INFINITY, f64::min)
+            .sqrt()
+    }
+    pub fn clamp_contact(&self, start: DVec2, motion: DVec2, radius: f64) -> DVec2 {
+        let mut p = start;
+        let mut remaining = motion;
+        for _ in 0..4 {
+            let distance = remaining.length();
+            if distance <= EPS {
+                break;
+            }
+            let bounds = Bounds::from(p, p + remaining).expand(radius);
+            let hit = self
+                .allowed
+                .iter()
+                .flatten()
+                .chain(&self.solids)
+                .filter(|shape| shape.bounds.sees(bounds))
+                .flat_map(|shape| shape.rings.iter().flatten())
+                .filter_map(|edge| edge.hit(p, remaining, radius))
+                .min_by(|(a, _), (b, _)| a.total_cmp(b));
+            let Some((t, normal)) = hit else {
+                let end = p + remaining;
+                if self.clear(end, radius) {
+                    p = end;
+                }
+                break;
+            };
+            let advance = (t - SKIN / distance).max(0.);
+            p += remaining * advance;
+            remaining *= 1. - advance;
+            remaining -= remaining.dot(normal).min(0.) * normal;
+        }
+        p
+    }
+}
