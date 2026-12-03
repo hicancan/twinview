@@ -130,8 +130,12 @@ impl Walking {
         self.showing_guide = false;
     }
 
-    pub(crate) fn new_surface(&mut self) {
+    pub(crate) fn reset_clock(&mut self) {
         self.last_ms = None;
+    }
+
+    pub(crate) fn new_surface(&mut self) {
+        self.reset_clock();
         self.showing_guide = false;
     }
 

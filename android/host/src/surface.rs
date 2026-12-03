@@ -1,5 +1,10 @@
 //! Shared renderer on a retained Android Surface, loaded through UniFFI.
-use crate::{file_range::FileRange, walking::{GuideUpdate, Walking}, window};
+use crate::{
+    file_range::FileRange,
+    input_timeline::{has_held_walk, InputTimeline},
+    walking::{GuideUpdate, Walking, WalkingStep},
+    window,
+};
 use anyhow::{ensure, Context, Result};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -132,7 +137,7 @@ struct State {
     input: InputController,
     transition: Option<(Instant, CameraTransition)>,
     start: Instant,
-    frame_clock_ms: f64,
+    input_time: InputTimeline,
     walking: Option<Walking>,
     last_walk: Option<WalkFrame>,
     walk_route: Option<Vec<RoutePoint>>,
@@ -154,7 +159,7 @@ impl State {
             pack, scene, attached: None, pose, last: None, limits, solar: light(altitude, azimuth)?,
             routes: None, floor: None, floor_view: Presentation::default(),
             building_view: (1., 0.), pixel_ratio: 1., input: InputController::default(),
-            transition: None, start, frame_clock_ms: 0.,
+            transition: None, start, input_time: InputTimeline::default(),
             walking: None, last_walk: None, walk_route: None, walk_route_json: None,
         })
     }
@@ -213,41 +218,68 @@ impl State {
             self.pose = animation.at(elapsed);
             if elapsed >= animation.duration_ms() { self.transition = None; }
         }
-        self.frame_clock_ms = self.frame_clock_ms.max(now_ms);
         let model = CameraModel::from_scene(&self.scene)?;
-        let context = if let Some(walking) = &self.walking {
-            walking.context(&model, self.pose, viewport)?
-        } else {
-            InputContext { viewport: [viewport.width, viewport.height],
-                bearing: self.pose.bearing, first_person_weight: 0. }
-        };
-        let input = self.input.frame(context, self.frame_clock_ms);
-        if input.interrupted { self.transition = None; }
-        let mut click = None;
-        let mut gesture = input.walk.ground_tap.is_some()
-            || input.walk.move_axis.iter().any(|x| x.abs() > 0.1)
-            || input.walk.look_degrees.iter().any(|x| x.abs() > 0.01);
-        for op in &input.map {
-            match op {
-                MapAction::Click { point, token } => click = Some((*point, *token)),
-                MapAction::Transform {..} => gesture = true,
+        let (ticks, suspended) = self.input_time.begin(now_ms, self.walking.is_some());
+        if suspended {
+            if let Some(bridge) = &mut self.walking {
+                bridge.reset_clock();
             }
         }
-        let walking = if let Some(bridge) = &mut self.walking {
-            let step = bridge.step(&model, self.pose, viewport, self.limits, &input,
-                self.frame_clock_ms, self.last_walk.as_ref())?;
-            self.pose = step.frame.pose;
-            Some(step)
-        } else {
+        let mut click = None;
+        let mut gesture = false;
+        let mut interrupted = false;
+        let mut live = false;
+        let mut guide = GuideUpdate::Keep;
+        let mut walking: Option<WalkingStep> = None;
+        // Coarse presentation must not consume a whole gesture at its release.
+        // H2 and the walking controller share this monotonic timeline; only
+        // the final camera is submitted to the surface.
+        for tick in ticks {
+            let context = if let Some(bridge) = &self.walking {
+                bridge.context(&model, self.pose, viewport)?
+            } else {
+                InputContext { viewport: [viewport.width, viewport.height],
+                    bearing: self.pose.bearing, first_person_weight: 0. }
+            };
+            let input = self.input.frame(context, tick);
+            if input.interrupted {
+                self.transition = None;
+                interrupted = true;
+            }
+            gesture |= input.walk.ground_tap.is_some()
+                || input.walk.move_axis.iter().any(|x| x.abs() > 0.1)
+                || input.walk.look_degrees.iter().any(|x| x.abs() > 0.01);
             for op in &input.map {
-                if matches!(op, MapAction::Transform {..}) {
-                    self.pose = op.clone().apply(&model, &self.pose, viewport, self.limits)?;
+                match op {
+                    MapAction::Click { point, token } => click = Some((*point, *token)),
+                    MapAction::Transform { .. } => gesture = true,
                 }
             }
-            None
+            live = input.active || input.pending;
+            if let Some(bridge) = &mut self.walking {
+                let previous = walking.as_ref().map(|step| &step.frame).or(self.last_walk.as_ref());
+                let mut step = bridge.step(&model, self.pose, viewport, self.limits, &input, tick, previous)?;
+                let change = std::mem::replace(&mut step.guide, GuideUpdate::Keep);
+                if !matches!(change, GuideUpdate::Keep) {
+                    guide = change;
+                }
+                self.pose = step.frame.pose;
+                live |= has_held_walk(&input) || step.moving;
+                walking = Some(step);
+            } else {
+                for op in &input.map {
+                    if matches!(op, MapAction::Transform { .. }) {
+                        self.pose = op.clone().apply(&model, &self.pose, viewport, self.limits)?;
+                    }
+                }
+            }
+        }
+        self.input_time.finish(live);
+        let camera = if let Some(step) = &walking {
+            step.frame.camera.clone()
+        } else {
+            model.scene_camera(&self.pose, viewport)?
         };
-        let camera = if let Some(step) = &walking { step.frame.camera.clone() }
-            else { model.scene_camera(&self.pose, viewport)? };
         let view = self.attached.as_mut().expect("viewport requires a surface");
         let first = !view.presented;
         if !first {
@@ -262,14 +294,12 @@ impl State {
                 view.gpu.reload(&self.scene);
             }
         }
-        if let Some(step) = &walking {
-            match &step.guide {
-                GuideUpdate::Keep => {}
-                GuideUpdate::Original => view.gpu.set_routes(&self.scene,
-                    self.routes.clone().unwrap_or_else(|| RouteInput { routes: vec![], chosen: 0, style: None }))?,
-                GuideUpdate::Walking(guide) => view.gpu.set_walk_guide(&self.scene, Some(guide),
-                    self.routes.as_ref().and_then(|r| r.style.clone()))?,
-            }
+        match &guide {
+            GuideUpdate::Keep => {}
+            GuideUpdate::Original => view.gpu.set_routes(&self.scene,
+                self.routes.clone().unwrap_or_else(|| RouteInput { routes: vec![], chosen: 0, style: None }))?,
+            GuideUpdate::Walking(guide) => view.gpu.set_walk_guide(&self.scene, Some(guide),
+                self.routes.as_ref().and_then(|r| r.style.clone()))?,
         }
         view.gpu.set_walk_presentation(walking.as_ref().map(|w| &w.frame).filter(|f| f.first_person_weight >= 0.5));
         view.gpu.set_route_view(self.pose.zoom as f32, self.pixel_ratio)?;
@@ -285,7 +315,7 @@ impl State {
                 "firstPersonWeight": frame.first_person_weight, "progress": frame.progress
             })
         });
-        let packet = serde_json::json!({"gesture":gesture,"interrupted":input.interrupted,"click":click,
+        let packet = serde_json::json!({"gesture":gesture,"interrupted":interrupted,"click":click,
             "roomHeight":view.gpu.floor_room_height(), "walk":walk});
         let result = PresentedFrame {
             first, adapter: view.gpu.adapter_name.clone(),
@@ -293,7 +323,7 @@ impl State {
             eager_wire_bytes: self.scene.manifest.eager.length,
             elapsed_ms: self.start.elapsed().as_secs_f64() * 1000.0,
             more_visible: !self.scene.visible(&camera).is_empty(),
-            moving: input.active || input.pending || self.transition.is_some() || walking.as_ref().is_some_and(|w| w.moving),
+            moving: self.input_time.wants_frame() || self.transition.is_some(),
             pose: serde_json::to_string(&self.pose)?, input: packet.to_string(),
         };
         self.last = Some(camera);
@@ -362,6 +392,7 @@ impl TwinRenderer {
         if let Some(walking) = &mut state.walking { walking.new_surface(); }
         state.transition = None;
         state.input.reset();
+        state.input_time.reset();
         Ok(())
     }
 
@@ -372,8 +403,8 @@ impl TwinRenderer {
     pub fn input_events(&self, json: String, now_ms: f64) -> std::result::Result<(), TwinRenderError> {
         let events: Vec<InputEvent> = serde_json::from_str(&json).context("decode Android input")?;
         let mut s = self.state()?;
-        let clock = now_ms.max(s.frame_clock_ms);
-        for event in events { s.input.push(event, clock); }
+        let State { input, input_time, .. } = &mut *s;
+        for event in events { input_time.enqueue(input, event, now_ms); }
         Ok(())
     }
 
@@ -405,8 +436,8 @@ impl TwinRenderer {
     pub fn step_walking_floor(&self, up: bool, now_ms: f64) -> std::result::Result<(), TwinRenderError> {
         let mut s = self.state()?;
         let key = if up { Key::PageUp } else { Key::PageDown };
-        let time = now_ms.max(s.frame_clock_ms);
-        for pressed in [true, false] { s.input.push(InputEvent::Key { key, pressed }, time); }
+        let State { input, input_time, .. } = &mut *s;
+        for pressed in [true, false] { input_time.enqueue(input, InputEvent::Key { key, pressed }, now_ms); }
         Ok(())
     }
 
