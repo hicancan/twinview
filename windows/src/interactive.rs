@@ -1,6 +1,10 @@
 //! Typed WinUI host messages. The host supplies interaction state, not camera
 //! matrices; the shared camera, terrain, overlays and input own the behavior.
-use super::{copy_text, guard, input, Session, FAILED};
+use super::{
+    copy_text, guard, input,
+    walking::{interactive_limits, Walking},
+    Session, FAILED,
+};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -65,6 +69,12 @@ enum Command {
     },
     Routes {
         input: RouteInput,
+        #[serde(default)]
+        follow_when_near: bool,
+    },
+    Focus {
+        active: bool,
+        keyboard: bool,
     },
     Visibility {
         generation: u32,
@@ -128,6 +138,10 @@ pub(super) struct MapState {
     moving: bool,
     visibility_pending: Option<(u32, VisibilityQuery)>,
     visibility: Option<VisibilityResult>,
+    walking: Option<Walking>,
+    foreground: bool,
+    keyboard: bool,
+    last_frame_ms: Option<f64>,
 }
 impl MapState {
     fn new(pose: CameraPose, limits: CameraLimits) -> Result<Self> {
@@ -140,38 +154,79 @@ impl MapState {
             moving: false,
             visibility_pending: None,
             visibility: None,
+            walking: None,
+            foreground: true,
+            keyboard: false,
+            last_frame_ms: None,
         })
     }
+    fn interactive_limits(&self, model: &CameraModel, viewport: Viewport) -> Result<CameraLimits> {
+        if self.walking.is_some() {
+            interactive_limits(model, self.camera, viewport, self.limits)
+        } else {
+            Ok(self.limits)
+        }
+    }
+
     fn frame(&mut self, model: &CameraModel, viewport: Viewport, now: f64) -> Result<()> {
-        let drawn = self.input.frame(
+        let last = self.last_frame_ms.replace(now).unwrap_or(now);
+        let seconds = if self.foreground {
+            ((now - last) / 1000.).clamp(0., 0.060)
+        } else {
+            0.
+        };
+        let limits = self.interactive_limits(model, viewport)?;
+        if self.foreground && self.keyboard && self.walking.is_some() {
+            // Use the common XInput adapter. Zero on disconnect and never
+            // deliver device samples to a background or unfocused panel.
+            let sample = (0..4)
+                .map(twinview::input_xinput::sample)
+                .find(|s| {
+                    matches!(s, InputEvent::Controller { move_axis, look_axis, boost }
+                    if *boost || move_axis.iter().chain(look_axis).any(|v| v.abs() > 0.12))
+                })
+                .unwrap_or(InputEvent::Controller {
+                    move_axis: [0.; 2],
+                    look_axis: [0.; 2],
+                    boost: false,
+                });
+            let _ = self.input.push(sample, now);
+        }
+        let context = if let Some(walking) = &self.walking {
+            walking.context(model, self.camera, viewport)?
+        } else {
             InputContext {
                 viewport: [viewport.width, viewport.height],
                 bearing: self.camera.bearing,
                 first_person_weight: 0.,
-            },
-            now,
-        );
+            }
+        };
+        let drawn = self.input.frame(context, now);
         if drawn.interrupted {
             self.motion = None;
         }
         if let Some((curve, started)) = &self.motion {
             let elapsed = now - started;
-            self.camera = curve
-                .at(elapsed)
-                .updated(CameraUpdate::default(), self.limits)?;
+            self.camera = curve.at(elapsed).updated(CameraUpdate::default(), limits)?;
             if elapsed >= curve.duration_ms() {
                 self.motion = None;
             }
         }
         self.clicks.clear();
-        for action in drawn.map {
-            if let MapAction::Click { point, token } = action {
+        for action in &drawn.map {
+            if let MapAction::Click { point, token } = *action {
                 self.clicks.push(Click { point, token });
-            } else {
-                self.camera = action.apply(model, &self.camera, viewport, self.limits)?;
+            } else if self.walking.is_none() {
+                self.camera = action
+                    .clone()
+                    .apply(model, &self.camera, viewport, limits)?;
             }
         }
         self.moving = drawn.active || self.motion.is_some();
+        if let Some(walking) = &mut self.walking {
+            walking.step(model, self.camera, viewport, limits, &drawn, seconds)?;
+            self.camera = walking.frame.as_ref().unwrap().pose;
+        }
         if let Some((generation, query)) = &mut self.visibility_pending {
             if let Some(visible) = query.try_take()? {
                 self.visibility = Some(VisibilityResult {
@@ -207,10 +262,36 @@ impl Session {
         let model = CameraModel::from_scene(&self.scene)?;
         let map = self.map_state.as_mut().unwrap();
         map.frame(&model, viewport, now)?;
-        self.camera = model.scene_camera(&map.camera, viewport)?;
+        let walked = map.walking.as_ref().and_then(|w| w.frame.as_ref());
+        self.camera = if let Some(frame) = walked {
+            frame.camera.clone()
+        } else {
+            model.scene_camera(&map.camera, viewport)?
+        };
+        self.gpu
+            .set_walk_presentation(walked.filter(|f| f.first_person_weight > 0.));
         self.gpu
             .set_route_view(map.camera.zoom as f32, self.scale[0])?;
         Ok(())
+    }
+    pub(super) fn configure_walking(
+        &mut self,
+        entities: &str,
+        model: &str,
+        network: &str,
+    ) -> Result<()> {
+        let map = self
+            .map_state
+            .as_mut()
+            .context("map camera is not configured")?;
+        map.walking = Some(Walking::new(&self.scene, entities, model, network)?);
+        map.last_frame_ms = None;
+        Ok(())
+    }
+    pub(super) fn refresh_walk_support(&mut self) {
+        if let Some(walk) = self.map_state.as_mut().and_then(|m| m.walking.as_mut()) {
+            walk.world.refresh_support(&self.scene);
+        }
     }
     fn resolve_anchor(&self, model: &CameraModel, p: &Anchor) -> Option<[f64; 3]> {
         if let Some(building) = &p.building {
@@ -255,7 +336,10 @@ impl Session {
                     .map_state
                     .as_mut()
                     .context("map camera is not configured")?;
-                let target = state.camera.updated(update, state.limits)?;
+                let model = CameraModel::from_scene(&self.scene)?;
+                let target = state
+                    .camera
+                    .updated(update, state.interactive_limits(&model, viewport)?)?;
                 state.input.reset();
                 state.motion = match motion {
                     Motion::Jump => {
@@ -334,7 +418,36 @@ impl Session {
             Command::FloorView { lift, lid, base_m } => {
                 self.gpu.set_floor_view(lift, lid, base_m)?
             }
-            Command::Routes { input } => self.gpu.set_routes(&self.scene, input)?,
+            Command::Routes {
+                input,
+                follow_when_near,
+            } => {
+                let route = if follow_when_near
+                    && self.map_state.as_ref().is_some_and(|m| m.walking.is_some())
+                {
+                    input.routes.get(input.chosen).cloned()
+                } else {
+                    None
+                };
+                self.gpu.set_routes(&self.scene, input)?;
+                if let Some(walk) = self.map_state.as_mut().and_then(|m| m.walking.as_mut()) {
+                    walk.stage(route);
+                }
+            }
+            Command::Focus { active, keyboard } => {
+                let map = self
+                    .map_state
+                    .as_mut()
+                    .context("map camera is not configured")?;
+                if !active || map.keyboard && !keyboard {
+                    map.input.reset();
+                }
+                if map.foreground != active {
+                    map.last_frame_ms = None;
+                }
+                map.foreground = active;
+                map.keyboard = active && keyboard;
+            }
             Command::Visibility { generation, points } => {
                 ensure!(
                     points.len() <= MAX_VISIBILITY_POINTS,
@@ -375,7 +488,8 @@ impl Session {
         let model = CameraModel::from_scene(&self.scene)?;
         let viewport = self.view_for_map();
         let answer = match query {
-            Query::Frame => json!({"camera":map.camera,"clicks":map.clicks,"moving":map.moving}),
+            Query::Frame => json!({"camera":map.camera,"clicks":map.clicks,"moving":map.moving,
+                                   "walk":map.walking.as_ref().map(|w| w.reply(&self.scene))}),
             Query::Fit { corners, options } => {
                 json!(model.fit_bounds(&map.camera, viewport, map.limits, corners, options)?)
             }
@@ -459,7 +573,7 @@ mod tests {
             r##"{"type":"routes","input":{"routes":[[[118.9,32.1],[118.901,32.102]],[{"position":[118.9,32.1],"level":0,"heightM":-9.5},{"position":[118.901,32.102],"level":2,"heightM":-4.2,"building":"campus/hall"}]],"chosen":1,"style":{"day":{"line":"#334455","casing":"#FFFFFF","alternative":"#444455"},"night":{"line":"#778899","casing":"#111111","alternative":"#556677"},"widths":{"line":[6,6],"casing":[10,10],"alternative":[6,6]}}}}"##,
         ).unwrap();
         assert!(
-            matches!(command, Command::Routes { input } if input.chosen == 1 && input.routes.len() == 2)
+            matches!(command, Command::Routes { input, .. } if input.chosen == 1 && input.routes.len() == 2)
         );
     }
 

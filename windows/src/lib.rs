@@ -4,6 +4,7 @@
 mod interactive;
 mod panel;
 mod proof;
+mod walking;
 
 use anyhow::{ensure, Context, Result};
 use glam::Vec3;
@@ -214,6 +215,7 @@ impl Session {
         }
         let chunk = self.scene.manifest.chunks[id].span.read(&mut self.pack)?;
         self.scene.add(id, &chunk)?;
+        self.refresh_walk_support();
         self.chunks += 1;
         self.gpu.reload(&self.scene);
         Ok(())

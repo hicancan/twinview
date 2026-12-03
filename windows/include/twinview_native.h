@@ -49,6 +49,13 @@ int32_t twinview_native_pick(TwinviewNativeSession *, float x, float y, uint32_t
 int32_t twinview_native_stats(TwinviewNativeSession *, TwinviewNativeFrameStats *);
 
 /* UTF-8, NUL-terminated. A null destination queries the required capacity. */
+/* Optional walking world after the map configure command. Supplies three
+ * matching canonical v5 UTF-8 assets; pointers are borrowed during this call.
+ * On failure the previous world is retained. A successful call does not
+ * reposition the camera, and uses only current graph/2 authored supports. */
+int32_t twinview_native_set_walk_world(TwinviewNativeSession *session,
+    const uint8_t *entities, size_t entities_len, const uint8_t *model, size_t model_len,
+    const uint8_t *network, size_t network_len);
 /* Typed UTF-8 map commands and queries share the panel thread and logical pixel space.
  * Queries return required UTF-8 bytes including a terminal NUL, or zero on failure. */
 int32_t twinview_native_map_command(TwinviewNativeSession *session, const uint8_t *json, size_t length);
