@@ -462,12 +462,25 @@ pub(super) fn walk_site(
                     }
                 }
             } else if let Some(id) = &d.entrance {
+                // Published entities intentionally omit entrance labels.
+                // The scoped graph target owns this ID and exact position;
+                // if a host does include an entity, it must agree.
                 ensure!(
-                    entity(id, "entrance")?.parent.as_deref() == Some(&d.building),
+                    identity.get(id.as_str()).is_none_or(|e| {
+                        e.kind == "entrance" && e.parent.as_deref() == Some(&d.building)
+                    }),
                     "scene door/public entrance mismatch for {}",
                     d.id
                 );
-                if !d.closed {
+                if targets.get(id).is_some_and(|indexes| {
+                    indexes.iter().any(|&i| {
+                        positions.get(i).is_some_and(|t| {
+                            t.surface == WalkSurface::Outdoors
+                                && DVec2::from_array(t.xy).distance(anchor) <= REFERENCE_TOLERANCE_M
+                        })
+                    })
+                }) {
+                    site.walls.extend(door_solids(d));
                     doors
                         .exterior
                         .as_mut()
@@ -489,22 +502,19 @@ pub(super) fn walk_site(
         } = floor_geometry
             .remove(&key)
             .context("missing public graph floor geometry")?;
-        let mut obstacles = Vec::new();
+        let mut obstacles = doors
+            .exterior
+            .as_ref()
+            .and_then(|e| e.get(&key))
+            .into_iter()
+            .flatten()
+            .flat_map(door_solids)
+            .collect::<Vec<_>>();
         for (id, shapes) in rooms {
             if let Some(candidates) = room_apertures.get(id.as_str()) {
                 if let Some(walls) = room_walls(&shapes, candidates)? {
                     doors.barriers.entry(key.clone()).or_default().extend(walls);
-                    for door in candidates {
-                        obstacles.extend(door.boxes().filter(|piece| piece.up[0] == 0.).map(
-                            |piece| {
-                                WalkPolygon(vec![door
-                                    .box_plan(piece)
-                                    .into_iter()
-                                    .map(|p| p.to_array())
-                                    .collect()])
-                            },
-                        ));
-                    }
+                    obstacles.extend(candidates.iter().flat_map(|d| door_solids(d)));
                     continue;
                 }
             }
@@ -519,6 +529,16 @@ pub(super) fn walk_site(
         });
     }
     Ok((site, doors))
+}
+
+fn door_solids(door: &DoorAperture) -> impl Iterator<Item = WalkPolygon> + '_ {
+    door.boxes().filter(|piece| piece.up[0] == 0.).map(|piece| {
+        WalkPolygon(vec![door
+            .box_plan(piece)
+            .into_iter()
+            .map(|p| p.to_array())
+            .collect()])
+    })
 }
 
 #[cfg(test)]
@@ -613,6 +633,11 @@ mod tests {
                 span,
                 base_m: 8.,
                 height_m: 2.08,
+                leaves: 1,
+                reveal_m: None,
+                shell_setback_m: None,
+                jamb_depths_m: None,
+                hinge_at_end: false,
             }],
         };
         let check = |reg: &DoorRegistry, graph: &Value| {

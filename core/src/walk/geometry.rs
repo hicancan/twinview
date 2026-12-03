@@ -270,6 +270,10 @@ impl Region {
             .all(|(_, poly)| {
                 !poly.bounds.sees(bounds) || (!poly.contains(p) && poly.border_sq(p) >= r2)
             })
+            && self
+                .barriers
+                .iter()
+                .all(|edge| !edge.bounds.sees(bounds) || edge.distance_sq(p) >= r2.max(EPS * EPS))
     }
 
     // A witnessed stair may leave its own geometric core, but not cut
@@ -291,13 +295,20 @@ impl Region {
                 )
                 .filter(|p| p.bounds.sees(span))
                 .flat_map(|p| p.rings.iter().flatten())
+                .chain(self.barriers.iter().filter(|edge| edge.bounds.sees(span)))
                 .any(|edge| edge.hit(portal, stance - portal, radius).is_some())
     }
 
-    fn owns_door(shape: &Polygon, ends: [DVec2; 2]) -> bool {
+    fn owns_door(shape: &Polygon, ends: [DVec2; 2], reveal: bool) -> bool {
         let [a, b] = ends;
         let middle = (a + b) * 0.5;
-        let inward = (b - a).normalize().perp() * 0.002;
+        let normal = (b - a).normalize().perp();
+        if reveal {
+            return shape.border_sq(middle) <= 0.016_f64.powi(2)
+                && shape.contains(middle + normal * 0.45)
+                && !shape.contains(middle - normal * 0.45);
+        }
+        let inward = normal * 0.002;
         shape.contains(middle + inward)
             && !shape.contains(middle - inward)
             && shape
@@ -313,8 +324,9 @@ impl Region {
         &self,
         range: std::ops::Range<usize>,
         span: [DVec2; 2],
+        revealed: bool,
     ) -> Option<usize> {
-        let mut owners = range.filter(|&i| Self::owns_door(&self.solids[i], span));
+        let mut owners = range.filter(|&i| Self::owns_door(&self.solids[i], span, revealed));
         let owner = owners.next()?;
         owners.next().is_none().then_some(owner)
     }
@@ -325,6 +337,7 @@ impl Region {
         &self,
         owner: Option<usize>,
         span: [DVec2; 2],
+        revealed: bool,
         outside: DVec2,
         inside: DVec2,
         radius: f64,
@@ -339,7 +352,12 @@ impl Region {
         };
         let test = |wall: &Edge, cut: bool| {
             if cut {
-                if let Some([lo, hi]) = DoorAperture::cut_edge(span, wall.a, wall.b) {
+                let opening = if revealed {
+                    Self::reveal_cut(span, *wall)
+                } else {
+                    DoorAperture::cut_edge(span, wall.a, wall.b)
+                };
+                if let Some([lo, hi]) = opening {
                     return [
                         Edge::new(wall.a, wall.a + wall.tangent * lo),
                         Edge::new(wall.a + wall.tangent * hi, wall.b),
@@ -355,7 +373,7 @@ impl Region {
             let mut witnesses = allowed
                 .iter()
                 .enumerate()
-                .filter(|(_, p)| Self::owns_door(p, span));
+                .filter(|(_, p)| Self::owns_door(p, span, revealed));
             let Some((opening, plate)) = witnesses.next() else {
                 return false;
             };
@@ -385,6 +403,33 @@ impl Region {
                 .iter()
                 .filter(|e| e.bounds.sees(swept))
                 .all(|e| !hits(*e))
+    }
+
+    /// A near-corner model rim can enter the approved doorway lane on
+    /// more than one adjacent edge. Clip those segments only inside the
+    /// true opening width and a 15cm threshold band, never a whole wall.
+    fn reveal_cut(span: [DVec2; 2], wall: Edge) -> Option<[f64; 2]> {
+        let [a, b] = span;
+        let length = a.distance(b);
+        let across = (b - a) / length;
+        let normal = across.perp();
+        let mut lo = 0.;
+        let mut hi = wall.len;
+        for (axis, bounds) in [(across, [0., length]), (normal, [-0.15, 0.15])] {
+            let at = (wall.a - a).dot(axis);
+            let slope = wall.tangent.dot(axis);
+            if slope.abs() < EPS {
+                if !(bounds[0]..=bounds[1]).contains(&at) {
+                    return None;
+                }
+            } else {
+                let u = (bounds[0] - at) / slope;
+                let v = (bounds[1] - at) / slope;
+                lo = f64::max(lo, u.min(v));
+                hi = f64::min(hi, u.max(v));
+            }
+        }
+        (hi - lo > EPS).then_some([lo, hi])
     }
 
     pub fn rim_gap(&self, p: DVec2) -> f64 {
@@ -465,5 +510,28 @@ mod stair_exit_tests {
         let covered = Region::new(plate.clone(), vec![core.clone(), wall]).unwrap();
         assert!(covered.clear(end, 0.24) && !covered.clear_stair_exit(start, end, 0.24, 0));
         assert!(!covered.clear_stair_exit(start, end, 0.24, 1));
+    }
+}
+
+#[cfg(test)]
+mod door_barrier_tests {
+    use super::*;
+
+    #[test]
+    fn the_same_wall_blocks_stance_manual_sweep_and_stair_exit() {
+        let a = DVec2::new(-0.5, 0.);
+        let b = DVec2::new(0.5, 0.);
+        let region = Region::with_barriers(None, vec![], vec![[a, b]]).unwrap();
+        let p = DVec2::new(0., -0.061);
+        assert!(
+            !region.clear(p, 0.24),
+            "an avatar cannot start inside the open room's remaining wall"
+        );
+        let p = DVec2::new(0., -0.4);
+        let q = DVec2::new(0., 0.4);
+        assert!(region.clear(p, 0.24) && region.clear(q, 0.24));
+        assert!(!region.clear_origin_line(p, q));
+        assert!(!region.clear_stair_exit(p, q, 0.24, 7));
+        assert!(region.clamp_contact(p, q - p, 0.24).y <= -0.24);
     }
 }

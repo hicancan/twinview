@@ -127,6 +127,7 @@ impl Foot {
 pub(crate) struct DoorThreshold {
     span: [DVec2; 2],
     wall: usize,
+    revealed: bool,
 }
 impl DoorThreshold {
     pub(crate) fn positions(self, radius: f64) -> [DVec2; 3] {
@@ -627,15 +628,22 @@ impl WalkWorld {
                             && center.distance(inner.xy()) <= 0.031
                             && center.distance(outer.xy()) <= 0.031
                     });
-                    let span = candidates.next()?.ends();
+                    let chosen = candidates.next()?;
+                    let span = chosen.ends();
+                    let revealed = chosen.reveal_m.is_some();
                     if candidates.next().is_some() {
                         return None;
                     }
                     let wall = self.exterior.portal_solid(
                         self.exterior_wall_ranges.get(&floor.key.building)?.clone(),
                         span,
+                        revealed,
                     )?;
-                    let checked = DoorThreshold { span, wall };
+                    let checked = DoorThreshold {
+                        span,
+                        wall,
+                        revealed,
+                    };
                     self.threshold_path(checked, outer, inner, 0.24, 0.78, 0.18)?;
                     threshold = Some(checked);
                 }
@@ -703,12 +711,14 @@ impl WalkWorld {
         if !self.exterior.portal_sweep(
             Some(threshold.wall),
             threshold.span,
+            threshold.revealed,
             outside,
             inside,
             radius,
         ) || !self.region(inner.layer).portal_sweep(
             None,
             threshold.span,
+            threshold.revealed,
             outside,
             inside,
             radius,
@@ -885,6 +895,11 @@ mod door_tests {
             anchor: [117., 31.],
             base_m: 0.,
             height_m: 2.08,
+            leaves: 1,
+            reveal_m: None,
+            shell_setback_m: None,
+            jamb_depths_m: None,
+            hinge_at_end: false,
             span,
         };
         let conn = WalkConnection {
@@ -923,6 +938,99 @@ mod door_tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs a compiled door campus plus matching public model, entities, and graph"]
+    fn actual_exterior_door_stances_have_an_explicit_held_or_passed_witness() {
+        use std::{
+            fs::{self, File},
+            path::PathBuf,
+        };
+        let root = PathBuf::from(std::env::var_os("DOOR_TEST_CAMPUS").unwrap());
+        let graph = PathBuf::from(std::env::var_os("DOOR_TEST_GRAPH").unwrap());
+        let dir = root.join("twin");
+        let manifest: crate::scene::Manifest =
+            serde_json::from_reader(File::open(dir.join("manifest.json")).unwrap()).unwrap();
+        let eager = manifest
+            .eager
+            .read(&mut File::open(dir.join(&manifest.pack)).unwrap())
+            .unwrap();
+        let scene = Scene::from_manifest(manifest, &eager).unwrap();
+        let world = WalkWorld::from_artifacts(
+            &scene,
+            &fs::read_to_string(root.join("entities.json")).unwrap(),
+            &fs::read_to_string(root.join("model.json")).unwrap(),
+            &fs::read_to_string(graph).unwrap(),
+        )
+        .unwrap();
+        let reg = scene.manifest.doors.as_ref().unwrap();
+        for d in reg.apertures.iter().filter(|d| d.entrance.is_some()) {
+            let key = FloorKey {
+                building: d.building.clone(),
+                level: d.level,
+            };
+            let layer = world.by_key.get(&key).copied().unwrap();
+            let span = d.ends();
+            let center = d.center();
+            let finite = world.exterior.portal_solid(
+                world.exterior_wall_ranges[&d.building].clone(),
+                span,
+                d.reveal_m.is_some(),
+            );
+            let shape = DoorThreshold {
+                span,
+                wall: finite.unwrap_or(0),
+                revealed: d.reveal_m.is_some(),
+            };
+            let [outside, _, inside] = shape.positions(0.24);
+            let raw = world.dry.height(center.to_array());
+            let land = raw.and_then(|z| world.support(0, outside, 0.24, Some(z)));
+            let lip = land.and_then(|z| {
+                world
+                    .dry
+                    .height_between(center.to_array(), z - 0.35, z + 0.35)
+            });
+            let inner = world.support(layer, inside, 0.24, Some(d.base_m));
+            let sweep_outer = finite.is_some()
+                && world
+                    .exterior
+                    .portal_sweep(finite, span, shape.revealed, outside, inside, 0.24);
+            let sweep_inner =
+                world
+                    .region(layer)
+                    .portal_sweep(None, span, shape.revealed, outside, inside, 0.24);
+            let dry = lip.is_some_and(|z| {
+                world.dry.dry_door_approach(
+                    outside + (outside - center).normalize() * 0.24,
+                    center,
+                    0.24,
+                    z,
+                    0.78,
+                    0.18,
+                )
+            });
+            let registered = world
+                .connectors
+                .iter()
+                .any(|c| c.threshold.is_some_and(|other| other.span == span));
+            println!(
+                "{}",
+                serde_json::json!({"door":d.id,"compiled":true,"passage":registered,
+                "floor_base_m":d.base_m,"sample_top_m":raw,"outside_stance_m":land,"threshold_lip_m":lip,
+                "inside_stance_m":inner,"nearest_supported_rise_m":lip.map(|z|(z-d.base_m).abs()),
+                "whole_dry_approach":dry,"sweep_outer":sweep_outer,"sweep_inner":sweep_inner,
+                "source_shell":finite.is_some(),"centre_m":center.to_array()})
+            );
+            if registered {
+                assert!(
+                    dry && sweep_outer
+                        && sweep_inner
+                        && inner.is_some()
+                        && lip.is_some_and(|z| (z - d.base_m).abs() <= 0.18)
+                );
+            }
+        }
     }
 
     #[test]

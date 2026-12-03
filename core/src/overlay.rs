@@ -1152,6 +1152,99 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs the compiled door campus and its matching public model.json"]
+    fn actual_door_rooms_have_visible_leaves_and_an_unobstructed_rendered_centre() {
+        use serde_json::{json, Value};
+        use std::{fs::File, path::PathBuf};
+        let root = PathBuf::from(std::env::var_os("DOOR_TEST_CAMPUS").unwrap());
+        let dir = root.join("twin");
+        let manifest: crate::scene::Manifest =
+            serde_json::from_reader(File::open(dir.join("manifest.json")).unwrap()).unwrap();
+        let eager = manifest
+            .eager
+            .read(&mut File::open(dir.join(&manifest.pack)).unwrap())
+            .unwrap();
+        let scene = Scene::from_manifest(manifest, &eager).unwrap();
+        let registry = scene.manifest.doors.as_ref().unwrap();
+        let model: Value =
+            serde_json::from_reader(File::open(root.join("model.json")).unwrap()).unwrap();
+        let mut rooms_rendered = 0;
+        for (floor_id, floor) in model["floors"].as_object().unwrap() {
+            let doors: Vec<_> = registry
+                .apertures
+                .iter()
+                .filter(|d| &d.floor == floor_id && d.room.is_some() && !d.closed)
+                .collect();
+            let Some(first) = doors.first() else { continue };
+            let building = model["buildings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|b| b["id"] == first.building)
+                .unwrap();
+            let mut input = floor.clone();
+            input["building"] = json!(first.building);
+            input["heightM"] = building["height"].clone();
+            input["levels"] = building["levels"].clone();
+            for room in input["rooms"].as_array_mut().unwrap() {
+                room["color"] = json!("#E3E5E8");
+            }
+            let overlay = FloorMesh::new(&scene, serde_json::from_value(input).unwrap()).unwrap();
+            let plane = overlay.heights()[Part::Room as usize];
+            assert!(
+                (f64::from(plane[0]) - first.base_m).abs() < 0.002,
+                "{floor_id}"
+            );
+            let leaf = rgb(&scene.manifest.materials[registry.materials.leaf].base_color).unwrap();
+            for door in doors {
+                let idx = overlay
+                    .room_ids
+                    .iter()
+                    .position(|r| Some(r) == door.room.as_ref())
+                    .unwrap() as u32;
+                let [a, b] = door.ends().map(|p| p.as_vec2());
+                let across = (b - a).normalize();
+                let normal = Vec2::new(-across.y, across.x);
+                let origin = (a + b) * 0.5 - normal * 0.14;
+                let from = origin.extend(plane[0] + 1.1);
+                let direction = normal.extend(0.0);
+                let mut has_leaf = false;
+                for (marks, owner) in overlay.vertices.chunks_exact(3).zip(&overlay.room) {
+                    if *owner != Some(idx) {
+                        continue;
+                    }
+                    has_leaf |= marks[0].color == leaf;
+                    let to_xyz = |v: FloorVertex| {
+                        Vec2::from_array(v.xy).extend(floor_vertex_z(plane, v.top))
+                    };
+                    let pa = to_xyz(marks[0]);
+                    let e1 = to_xyz(marks[1]) - pa;
+                    let e2 = to_xyz(marks[2]) - pa;
+                    let h = direction.cross(e2);
+                    let det = e1.dot(h);
+                    if det.abs() <= 1e-6 {
+                        continue;
+                    }
+                    let s = from - pa;
+                    let q = s.cross(e1);
+                    let (u, v, d) = (s.dot(h) / det, direction.dot(q) / det, e2.dot(q) / det);
+                    assert!(
+                        !(u >= 0. && v >= 0. && u + v <= 1. && d > 0. && d < 0.28),
+                        "rendered wall obscures the portal {}",
+                        door.id
+                    );
+                }
+                assert!(has_leaf, "missing visible leaf geometry for {}", door.id);
+                rooms_rendered += 1;
+            }
+        }
+        assert!(rooms_rendered >= 1);
+        eprintln!(
+            "{rooms_rendered} same-source visible leaves and clear rendered room centre rays"
+        );
+    }
+
+    #[test]
     fn route_input_keeps_walk_heights_and_underground_levels() {
         let route: RouteInput = serde_json::from_str(
             r#"{"chosen":0,"routes":[[

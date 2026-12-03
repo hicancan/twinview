@@ -39,7 +39,7 @@ def resolve(slots: dict, wall: str):
 
 def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
                   terrain_builder=None, indoor_anchors=None, storey_resolver=None,
-                  site_margin_m=250., label_parts=False, world_report=None, labels=True):
+                  site_margin_m=250., label_parts=False, world_report=None, labels=True, door_approaches=None):
     """Compile a scene from supplied author features and grammar directories.
 
     `local` converts geometry to local metres; `to_wgs` converts absolute
@@ -57,6 +57,15 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
                   'components': load_json(source / 'vocabulary' / 'components.json')}
     from .lettering import load as load_signs
     vocabulary['glyphs'] = load_signs(source / 'vocabulary' / 'glyphs', vocabulary['materials'])
+    parts_style = next((v['materials'] for v in vocabulary['components'].values()
+                        if v['generator'] == 'classroom_doorlight'), {})
+    site_frame = parts_style.get('frame', 'tile-white')
+    if site_frame not in vocabulary['materials']:
+        site_frame = sorted(vocabulary['materials'])[0]
+    site_leaf = parts_style.get('leaf', site_frame)
+    if site_leaf not in vocabulary['materials']:
+        site_leaf = site_frame
+    door_style = {'frame': site_frame, 'leaf': site_leaf}
     world_templates = {**GENERATORS, **ground_life.GENERATORS, 'context-pane': world_context.pane}
     presets = source / 'vocabulary' / 'presets.json'
     if presets.is_file():
@@ -115,7 +124,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         apertures, held_doors = doors.resolve(
             authored_doors, records=records, rooms=rooms, plates=plates, footprints=footprints,
             masses=masses, bases=base_z, terrain=terrain, local=local,
-            storeys=storey_resolver or grammar_mod.storeys,
+            storeys=storey_resolver or grammar_mod.storeys, approaches=door_approaches,
         )
     exterior_doors = defaultdict(list)
     for row in apertures:
@@ -250,6 +259,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         for material, part in sorted(by_material.items()):
             eager.instances.append(Instance(palette_count + len(eager.meshes), *corner))
             eager.meshes.append(mesh_from(part, material_ids[material], corner))
+    facade_cuts = defaultdict(list)
     for bid in building_ids:
         if bid not in masses:
             continue
@@ -266,17 +276,33 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
             for door in rows:
                 cut = doors.cut_exterior(candidate, door, base_z[bid])
                 fine = doors.cut_exterior(detail, door, base_z[bid]) if detail is not None else None
-                # Independent component placements (canopies, louvers, plinth
-                # inserts) are evidence to keep, not geometry to trim out.
-                if cut is None or (detail is not None and fine is None) or (
-                    bid in built and any(
-                        doors.component_blocks(parts_of(key_of(pl, g.get('wall', 'tile-white'))),
-                                               pl, door, base_z[bid])
-                        for pl in built[bid].placements
-                    )
-                ):
-                    held_doors[door['id']] = 'compiled_shell_or_component_obstructs_opening'
+                if cut is None or (detail is not None and fine is None):
+                    held_doors[door['id']] = 'coarse_shell_obstructs_opening' if cut is None else 'detailed_shell_obstructs_opening'
                     continue
+                # Keep authored features. Only a decorative generated facade
+                # bay may be locally trimmed, never its remainder or the
+                # neighbouring material/pane/room identity.
+                trims = []
+                if bid in built:
+                    for pl in built[bid].placements:
+                        k = key_of(pl, g.get('wall', 'tile-white'))
+                        parts = parts_of(k)
+                        if not doors.component_blocks(parts, pl, door, base_z[bid]):
+                            continue
+                        if k[1]['generator'] not in ('window','curtain_wall','classroom_doorlight','vent_grid','pier'):
+                            held_doors[door['id']] = 'unrelated_component_at_opening:' + k[1]['generator']
+                            break
+                        if any(doors.trim_facade(part, pl, door, base_z[bid]) is None for _,part in parts):
+                            held_doors[door['id']] = 'facade_component_outside_verified_reveal:' + k[1]['generator']
+                            break
+                        trims.append(pl)
+                if door['id'] in held_doors:
+                    continue
+                for pl in trims:
+                    facade_cuts[id(pl)].append(door)
+                doors.add_architecture(cut, door, base_z[bid], door_style)
+                if fine is not None:
+                    doors.add_architecture(fine, door, base_z[bid], door_style)
                 candidate, detail, accepted = cut, fine, True
             if accepted:
                 coarse = candidate
@@ -319,20 +345,38 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         room = room_index.get(pl.room, NONE) if pl.room else NONE
         local_meshes = ch.setdefault('mesh_refs', {})
         flags = world_context.CONTEXT_BUILDING if pl.component == 'context-pane' else 0
+        cuts = facade_cuts.get(id(pl))
+        def trimmed(part):
+            for door in cuts or ():
+                part = doors.trim_facade(part, pl, door, base_z[bid])
+                if part is None:
+                    raise ValueError(f"{door['id']}: partitioned facade fails its verified trim")
+            return part
         for s, (material, part) in enumerate(parts_of(k)):
             if pl.pane_rooms and vocabulary['materials'][material].get('emission') == 'room':
                 # Only an already divided vertical opening can enter this branch.
                 # Store subpanes locally; eager geometry and palette ordering stay identical.
                 panes = partition_glass(k[1]['generator'], k[2], part)
                 for j, (pane, owner) in enumerate(zip(panes, pl.pane_rooms, strict=True)):
-                    ref = k[0], s, j
+                    if cuts:
+                        pane = trimmed(pane)
+                        if not len(pane):
+                            continue
+                    ref = k[0], s, j, id(pl) if cuts else 0
                     if ref not in local_meshes:
                         local_meshes[ref] = palette_count + len(ch['section'].meshes)
                         ch['section'].meshes.append(mesh_from(pane, material_ids[material]))
                     ch['section'].instances.append(Instance(local_meshes[ref], pl.x, pl.y, z, pl.yaw,
                                                              tag, room_index[owner] if owner else NONE))
                 continue
-            if (k[0], s) in palette_ids:
+            if cuts:
+                clipped = trimmed(part)
+                if not len(clipped):
+                    continue
+                mesh = palette_count + len(ch['section'].meshes)
+                is_window = k[1]['generator'] in ('window', 'curtain_wall')
+                ch['section'].meshes.append(mesh_from(clipped, material_ids[material], receiver='window' if is_window else None))
+            elif (k[0], s) in palette_ids:
                 mesh = palette_ids[(k[0], s)]
             elif (k[0], s) in local_meshes:
                 mesh = local_meshes[k[0], s]
@@ -352,10 +396,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     }
     if authored_doors:
         apertures = [row for row in apertures if row['id'] not in held_doors]
-        styles = next((v['materials'] for v in vocabulary['components'].values()
-                       if v['generator'] == 'classroom_doorlight'), {})
-        frame = material_ids.get(styles.get('frame'), material_ids.get('tile-white', 0))
-        leaf = material_ids.get(styles.get('leaf'), frame)
+        frame, leaf = material_ids[door_style['frame']], material_ids[door_style['leaf']]
         manifest['doors'] = {'format': doors.FORMAT, 'materials': {'frame': frame, 'leaf': leaf},
                              'apertures': apertures}
     if terrain.active:

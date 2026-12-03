@@ -146,3 +146,35 @@ The headless software WebGPU test forces the Vulkan/SwiftShader canvas configura
 See the [Chromium software canvas issue](https://issues.chromium.org/issues/575926500)
 for the instance-loss error with mixed software canvas settings. No launch flag
 or compatibility change is applied to the production engine.
+
+### Optional compiled openings
+
+One author door registry can be carried in the existing scene manifest; no
+fourth walking artifact is uploaded by the host. `setWalkWorld({entities,
+model, network})` still takes the published identities, model, and Wayfind
+graph/2. A scene without this registry keeps the old geometry and behavior.
+
+`manifest.doors` has the format `twinview-doors/1`, existing scene material
+indices `materials.frame` and `materials.leaf`, and an `apertures` array.
+Each entry identifies a `building`, stable `floor`, signed `level`, and
+exactly one `room` or `entrance`. `anchor` is the unmoved authored
+[longitude, latitude] graph contact; `span` is the clear plan opening in
+local metres, with the owning side to its left. `base_m` is in the scene's
+vertical datum and `height_m` is measured upward from it. An inferred
+entrance can include wall-normal `reveal_m` bounds, the actual local shell
+setback and both derived jamb depths. They are bounded render geometry,
+not an observed doorway or permission to insert new ground or graph edges.
+`inferred`, `closed`, `leaves`, and the optional selected hinge describe
+components in this same opening. Unknown, unbound, or closed openings never
+grant a walking passage.
+
+The compiler checks ownership and physical wall support. The walking core
+additionally checks the published same-floor typed room contact or exterior
+graph transition, the full body, the surrounding walls and fitted floor or
+dry apron. An inferred visual opening can remain physically unavailable
+if the graph, landing, or vertical step is unsuitable. Frame, leaf and
+remaining room-wall collision apply to standing, normal sweeps, and stair
+exit checks; an opening never removes the rest of a room wall from
+collision. Floor overlays, native passes and browser passes consume the
+same descriptors. Applications that have not updated the kernel can
+decode the same pack format but do not gain its new walking behavior.

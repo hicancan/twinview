@@ -42,6 +42,17 @@ pub struct DoorAperture {
     /// Both rendered and physical floors use the same local vertical datum.
     pub base_m: f64,
     pub height_m: f64,
+    #[serde(default = "single")]
+    pub leaves: u8,
+    /// Bounded wall-normal trim, only for a graph-witnessed inferred exterior.
+    pub reveal_m: Option<[f64; 2]>,
+    pub shell_setback_m: Option<f64>,
+    pub jamb_depths_m: Option<[f64; 2]>,
+    #[serde(default)]
+    pub hinge_at_end: bool,
+}
+fn single() -> u8 {
+    1
 }
 
 impl DoorRegistry {
@@ -89,6 +100,25 @@ impl DoorRegistry {
                     && (0.49 - 1e-8..=4. + 1e-8).contains(&a.distance(b))
                     && (-2000. ..=2000.).contains(&d.base_m)
                     && (1.8..=5.).contains(&d.height_m)
+                    && matches!(d.leaves, 1 | 2)
+                    && match (d.reveal_m, d.shell_setback_m) {
+                        (None, None) => d.jamb_depths_m.is_none(),
+                        (Some([lo, hi]), Some(shell)) =>
+                            d.entrance.is_some()
+                                && d.inferred
+                                && d.leaves == 2
+                                && (a.distance(b) - 1.8).abs() <= 1e-5
+                                && (d.height_m - 2.4).abs() <= 1e-8
+                                && (-1.85..=-0.12).contains(&lo)
+                                && (0.12..=1.85).contains(&hi)
+                                && shell.abs() <= 1.35
+                                && lo <= shell
+                                && shell <= hi
+                                && d.jamb_depths_m.is_some_and(|ends| {
+                                    ends.iter().all(|z| (lo..=hi).contains(z))
+                                }),
+                        _ => false,
+                    }
                     && contacts.insert((
                         &d.building,
                         d.level,
@@ -153,32 +183,57 @@ impl DoorAperture {
         let [a, b] = self.ends();
         let w = a.distance(b);
         let h = self.height_m;
+        let t = 0.06;
         let depth = [-0.0525, 0.0525];
-        [
+        let frame = |along, inward, up| {
             Some(DoorBox {
-                along: [-FRAME_M, 0.],
-                inward: depth,
-                up: [0., h + FRAME_M],
+                along,
+                inward,
+                up,
                 is_leaf: false,
-            }),
+            })
+        };
+        let leaf = |along, inward| {
             Some(DoorBox {
-                along: [w, w + FRAME_M],
-                inward: depth,
-                up: [0., h + FRAME_M],
-                is_leaf: false,
-            }),
-            Some(DoorBox {
-                along: [0., w],
-                inward: depth,
-                up: [h, h + FRAME_M],
-                is_leaf: false,
-            }),
-            self.closed.then_some(DoorBox {
-                along: [0., w],
-                inward: [-0.03, 0.03],
+                along,
+                inward,
                 up: [0., h],
                 is_leaf: true,
-            }),
+            })
+        };
+        let setback = self.shell_setback_m.unwrap_or(0.);
+        let reveal = [setback.min(0.), setback.max(0.)];
+        let head = [h, h + FRAME_M];
+        let jamb = [0., h + FRAME_M];
+        let has_reveal = setback.abs() > 0.001;
+        let make_return = |x, at: f64| {
+            (at.abs() > 0.001)
+                .then(|| frame(x, [at.min(0.), at.max(0.)], [0., h]))
+                .flatten()
+        };
+        let [left_setback, right_setback] = self.jamb_depths_m.unwrap_or([setback; 2]);
+        let leaves = match (self.leaves, self.closed, self.hinge_at_end) {
+            (2, false, _) => [
+                leaf([-t, 0.], [0., w * 0.5]),
+                leaf([w, w + t], [0., w * 0.5]),
+            ],
+            (2, true, _) => [
+                leaf([0., w * 0.5 - 0.004], [-t * 0.5, t * 0.5]),
+                leaf([w * 0.5 + 0.004, w], [-t * 0.5, t * 0.5]),
+            ],
+            (_, true, _) => [leaf([0., w], [-t * 0.5, t * 0.5]), None],
+            (_, false, true) => [leaf([w, w + t], [0., w]), None],
+            _ => [leaf([-t, 0.], [0., w]), None],
+        };
+        [
+            frame([-FRAME_M, 0.], depth, jamb),
+            frame([w, w + FRAME_M], depth, jamb),
+            frame([0., w], depth, head),
+            make_return([-FRAME_M, 0.], left_setback),
+            make_return([w, w + FRAME_M], right_setback),
+            has_reveal.then(|| frame([0., w], reveal, head)).flatten(),
+            leaves[0],
+            leaves[1],
         ]
         .into_iter()
         .flatten()
