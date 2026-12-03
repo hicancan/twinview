@@ -63,7 +63,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
     },
     now:env.now,reducedMotion:env.reducedMotion ?? (()=>false),report:env.report,
   });
-  camera.bind(bindInput);
+  const input = camera.bind(bindInput);
   function prepare() {
     measure();
     if (!sceneJSON) {
@@ -177,6 +177,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
   const api = {
     scene: Object.freeze({buildings,rooms,origin:Object.freeze(origin)}),
     ...camera.api,
+    ...(input ? {input:input.api} : {}),
     setTime(date) {
       verify();
       if (Object.prototype.toString.call(date) !== '[object Date]' || !Number.isFinite(date.getTime())) {

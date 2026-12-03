@@ -14,6 +14,7 @@ const root=path.resolve(sdk);
 const mode=args.length?args:['WebGPU','WebGL2'];
 const assets=Object.fromEntries(await Promise.all(['manifest.json','twin.pack'].map(async f=>[f,await readFile(path.join(data,f))])));
 const loaded=JSON.parse(assets['manifest.json']);
+const replay=JSON.parse(await readFile(new URL('./input-replay.json',import.meta.url),'utf8'));
 assert.ok(loaded.vertical_datum,'acceptance requires terrain-enabled v2 data');
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -65,11 +66,13 @@ async function probe(backend,url) {
     await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject;});
     let sequence=0;const pending=new Map();
     const cdp=(method,params={})=>new Promise((resolve,reject)=>{
-      pending.set(++sequence,{resolve,reject});ws.send(JSON.stringify({id:sequence,method,params}));
+      const id=++sequence;
+      const timer=setTimeout(()=>{pending.delete(id);reject(Error('CDP timed out: '+method));},30000);
+      pending.set(id,{resolve,reject,timer});ws.send(JSON.stringify({id,method,params}));
     });
     ws.onmessage=e=>{
       const m=JSON.parse(e.data), pair=pending.get(m.id);
-      if (pair) { pending.delete(m.id);if(m.error)pair.reject(Error(m.error.message));else pair.resolve(m.result); }
+      if (pair) { pending.delete(m.id);clearTimeout(pair.timer);if(m.error)pair.reject(Error(m.error.message));else pair.resolve(m.result); }
       if(m.method==='Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description);
     };
     const js=async expression=>{
@@ -89,6 +92,7 @@ async function probe(backend,url) {
     await cdp('Page.navigate',{url});
     await until(()=>js("document.querySelector('canvas')!==null"));
     const [lng,lat]=loaded.origin_lonlat;
+    const trace=step=>{if(process.env.INPUT_DEBUG_BREADCRUMBS)console.log(backend,step);};
     const view={center:[lng-.00045,lat-.0049],zoom:18.7,bearing:-24,pitch:43};
     const init=await js(`(async()=>{
       const canvas=document.querySelector('canvas'), {attach}=await import('/twinview.js');
@@ -175,12 +179,12 @@ async function probe(backend,url) {
     await js('r.jumpTo(base);eventLog.length=0;settle()');
     await mouse('mousePressed',322,374,{button:'left',buttons:1,clickCount:1});
     await mouse('mouseReleased',322,374,{button:'left',buttons:0,clickCount:1});
-    const click=await js('eventLog.find(e=>e.type==="click")');
+    const click=await until(()=>js('eventLog.find(e=>e.type==="click") || null'));
     assert.deepEqual(click.point,{x:322,y:374});
     assert.ok(click.lngLat&&Math.abs(click.lngLat[2])>1);
     const projectedClick=await js(`r.project(${JSON.stringify(click.lngLat)})`);
     exact(projectedClick.x,322,.004,'click/height x');exact(projectedClick.y,374,.004,'click/height y');
-    await screenshot('desktop');
+    await screenshot('desktop');trace('desktop complete');
 
     await metrics(426,732,true);
     await cdp('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
@@ -198,7 +202,56 @@ async function probe(backend,url) {
     const tilt=await js('r.getCamera()');
     assert.ok(tilt.pitch>view.pitch+15,JSON.stringify(tilt));
     exact(tilt.zoom,view.zoom,.00001,'two-finger pitch zoom');
-    await screenshot('touch-emulation');
+    await screenshot('touch-emulation');trace('touch complete');
+    // Feed the exact same touch stream used by the native conformance test.
+    await metrics(780,574,false);
+    await cdp('Emulation.setTouchEmulationEnabled',{enabled:false});
+    const input=await js(`(async()=>{
+      r.resize();r.jumpTo(base);await settle();
+      const replay=${JSON.stringify(replay)};
+      function untilInput(check) {
+        return new Promise((resolve,reject)=>{
+          const timer=setTimeout(()=>{off();reject(Error('replay input not delivered: '+JSON.stringify(stats)));},8000);
+          const off=r.input.onInput(frame=>{
+            if (!frame.pending && check()) {clearTimeout(timer);off();resolve();}
+          });
+        });
+      }
+      const original = r.unproject(...replay.groundAnchor);
+      if(!original) throw Error('missing replay terrain anchor');
+      const t=performance.now()+8, pinchDone=untilInput(()=>r.getZoom()>base.zoom+.5);
+      for(const {time,event} of replay.events)r.input.push(event,t+time);
+      await pinchDone;
+      const pin=r.project(original), zoomDelta=r.getZoom()-base.zoom;
+      const replayResult={zoomDelta,pin,ground:original[2]};
+      r.jumpTo(base);
+      const t2=performance.now()+8, oneFingerDone=untilInput(()=>r.getZoom()>base.zoom+.6);
+      const touch=(id,phase,point,time)=>r.input.push({type:'pointer',id,device:'touch',phase,point},t2+time);
+      touch(10,'down',[315,348],0);touch(10,'up',[315,348],26);
+      touch(11,'down',[315,348],115);touch(11,'move',[315,268],145);touch(11,'up',[315,268],170);
+      await oneFingerDone;
+      const oneFinger=r.getZoom()-base.zoom;
+      const intent = await new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>{off();reject(Error('walking input not delivered: '+JSON.stringify(stats)));},3000);
+        const off=r.input.onInput(frame=>{if (frame.walk.lookDegrees[0]!==0){clearTimeout(timer);off();resolve(frame.walk);}});
+        r.input.setHeightSource(()=>r.input.weightFromHeight(1.6,1.6,20));
+        r.input.push({type:'key',key:'KeyW',pressed:true});
+        r.input.push({type:'key',key:'PageUp',pressed:true});
+        r.input.push({type:'relativeLook',delta:[45,-20]});
+        r.input.push({type:'virtual',moveAxis:[.4,0],lookDegrees:[.2,.1],boost:true});
+      });
+      r.input.push({type:'cancel'});
+      r.input.setHeightSource(null);
+      return {replayResult,oneFinger,intent};
+    })()`);
+    trace('common replay complete');
+    exact(input.replayResult.zoomDelta,replay.expectedZoomDelta,1e-8,'native/wasm replay zoom');
+    exact(input.replayResult.pin.x,replay.groundAnchor[0],.04,'replay terrain x');
+    exact(input.replayResult.pin.y,replay.groundAnchor[1],.04,'replay terrain y');
+    exact(input.oneFinger,.72,.00001,'single-finger quick zoom');
+    exact(input.intent.lookDegrees[0],7.4,1e-9,'shared relative/virtual look');
+    assert.equal(input.intent.floorStep,1);assert.equal(input.intent.boost,true);
+    assert.ok(input.intent.moveAxis[0]>.3&&input.intent.moveAxis[1]>.8);
     const stats=await js('stats');
     assert.equal(stats.error,null);assert.ok(stats.chunksLoaded>0);
     const dispose=await js(`(() => {
@@ -208,9 +261,9 @@ async function probe(backend,url) {
     assert.deepEqual(dispose,['',false]);assert.deepEqual(errors,[]);
     const binary=await readFile(path.join(root,'pkg',backend==='WebGPU'?'webgpu-only':'dual','twinview_bg.wasm'));
     const report={backend,version,terrainDatum:loaded.vertical_datum,wasmSha256:sha(binary),sceneSha256:sha(assets['twin.pack']),
-      manifestSha256:sha(assets['manifest.json']),init,wheelAt,wheel,padded,fit:fit.box,motion,pan,right,ctrl,click,resized,pinch,tilt,stats};
+      manifestSha256:sha(assets['manifest.json']),init,wheelAt,wheel,padded,fit:fit.box,motion,pan,right,ctrl,click,resized,pinch,tilt,input,stats};
     await writeFile(path.join(out,backend+'.json'),JSON.stringify(report,null,2));
-    console.log(backend,'wheel / negative-grade click / fit / padded lens / desktop drag / touch / resize passed');
+    console.log(backend,'real-geometry camera + common WASM input + desktop drag/touch passed');
   } catch(e) {
     console.error(backend,e.message,errors.slice(0,5));throw e;
   } finally {

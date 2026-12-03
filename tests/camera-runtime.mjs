@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createCameraController} from '../web/camera-controller.mjs';
-import {inertiaStep,twoFingerMotion,wheelZoom} from '../web/camera-input.mjs';
 
 const base = {center:[118.932,32.11],zoom:16,bearing:-24,pitch:42};
 function fixture({reduced=false} = {}) {
@@ -94,14 +93,8 @@ test('frame-driven animations, dispatch, interruption and listener cleanup',()=>
   dispose();assert.equal(calls.at(-1)[0],'input disposed');
 });
 
-test('reduced motion, two-finger axes, wheel units and inertia sample independently',()=>{
+test('reduced motion still honors essential camera animations',()=>{
   const {api,calls}=fixture({reduced:true});
   api.flyTo({zoom:18,duration:700});assert.equal(api.getZoom(),18);assert.equal(calls.length,1);
   api.easeTo({bearing:35,duration:700,essential:true});assert.equal(calls.at(-1)[0],'motion');
-  assert.equal(twoFingerMotion([[130,250],[290,250]],[[129,226],[290,228]],false).lean,11.5);
-  const pinch=twoFingerMotion([[130,250],[290,250]],[[104,224],[307,276]],false);
-  assert.equal(pinch.pitch,false);assert.ok(pinch.zoom>.35);assert.ok(Math.abs(pinch.turn)>12);
-  assert.equal(wheelZoom(1,1,580),wheelZoom(16,0,580));
-  const a=inertiaStep(1,-2,120),b=inertiaStep(1,-2,60),c=inertiaStep(b.vx,b.vy,60);
-  assert.ok(Math.abs(a.dx-b.dx-c.dx)<1e-10);assert.equal(Math.sign(a.dy),-1);
 });

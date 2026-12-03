@@ -1,3 +1,6 @@
+import type {DeviceInput} from './input.js';
+export type {DeviceInput, InputEvent, InputFrame, InputKey, InputSettings, JoystickSample,
+  LookAngles, MapInputAction, ScreenXY, StickAxes, WalkInput} from './input.js';
 export type EntityId = string;
 export type LngLat = readonly [longitude: number, latitude: number];
 export type LngLatHeight = readonly [longitude: number, latitude: number, heightM: number];
@@ -54,7 +57,8 @@ export interface CameraClick {
   point: {x: number; y: number};
   /** First terrain/water hit in the presented view; null for sky/outside coverage. */
   lngLat: LngLatHeight | null;
-  originalEvent: PointerEvent;
+  /** Null for a sample injected by a host instead of the browser pointer. */
+  originalEvent: PointerEvent | null;
 }
 export interface CameraEvents {
   move: CameraMovement<'move'>;
@@ -153,6 +157,7 @@ export interface AttachOptions {
 }
 
 export interface Twinview {
+  readonly input: DeviceInput;
   readonly scene: Readonly<{
     buildings: readonly EntityId[];
     rooms: readonly EntityId[];

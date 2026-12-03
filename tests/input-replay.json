@@ -1,0 +1,14 @@
+{
+  "viewport": [800, 600],
+  "events": [
+    {"time": 0, "event": {"type":"pointer","id":1,"device":"touch","phase":"down","point":[245,360]}},
+    {"time": 1, "event": {"type":"pointer","id":2,"device":"touch","phase":"down","point":[355,360]}},
+    {"time": 16, "event": {"type":"pointer","id":1,"device":"touch","phase":"move","point":[217.5,360]}},
+    {"time": 16, "event": {"type":"pointer","id":2,"device":"touch","phase":"move","point":[382.5,360]}},
+    {"time": 37, "event": {"type":"pointer","id":1,"device":"touch","phase":"up","point":[217.5,360]}},
+    {"time": 37, "event": {"type":"pointer","id":2,"device":"touch","phase":"up","point":[382.5,360]}}
+  ],
+  "frames": [1, 17, 38],
+  "groundAnchor": [300, 360],
+  "expectedZoomDelta": 0.5849625007211562
+}

@@ -8,6 +8,8 @@ use wasm_bindgen::prelude::*;
 
 #[path = "browser_camera.rs"]
 mod camera_bridge;
+#[path = "browser_input.rs"]
+mod input_bridge;
 #[wasm_bindgen]
 pub fn supports_webgl() -> bool {
     cfg!(feature = "webgl-fallback")

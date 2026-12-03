@@ -1,0 +1,16 @@
+import {attach, type DeviceInput, type InputEvent, type InputFrame, type WalkInput} from '../web/twinview.js';
+declare const canvas: HTMLCanvasElement;
+declare const currentHeightOverSupportM: () => number;
+declare const advanceWalkingModel: (signal: WalkInput) => void;
+const view = await attach(canvas,{manifestUrl:'./manifest.json',packUrl:'./twin.pack'});
+const input: DeviceInput=view.input;
+input.configure({inertiaMs:165,northSnapDeg:4,joystickDeadZone:0.15});
+input.setHeightSource(()=>input.weightFromHeight(currentHeightOverSupportM(),1.6,20));
+const unsubscribe=input.onInput((sample:InputFrame)=>advanceWalkingModel(sample.walk));
+const joystick:InputEvent={type:'virtual',moveAxis:[0.12,0.7],lookDegrees:[0,-3],boost:false};
+input.push(joystick);
+input.push({type:'orientation',sample:null});
+input.setWheelInterpretation('trackpad');
+void input.enableGyroscope(false);
+unsubscribe();
+view.dispose();

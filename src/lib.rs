@@ -4,6 +4,9 @@ mod android;
 mod browser;
 pub mod camera;
 pub mod gpu;
+pub mod input;
+#[cfg(target_os = "windows")]
+pub mod input_xinput;
 pub mod look;
 pub mod overlay;
 mod overlay_gpu;

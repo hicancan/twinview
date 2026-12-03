@@ -84,7 +84,7 @@ def build(variant):
     return {"wasm_candidates": candidates, "selected": selected}
 library = ["twinview.js", "runtime.mjs", "pack.mjs", "map.mjs", "camera.mjs", "camera-controller.mjs", "camera-input.mjs"]
 demo = ["index.html", "campus.css", "boot.mjs", "app.js", "controls.mjs", "time.mjs"]
-metadata = ["package.json", "twinview.d.ts"]
+metadata = ["package.json", "twinview.d.ts", "input.d.ts"]
 later = ["interface.mjs"]
 benchmark = ["benchmark.mjs", "loader.mjs"]
 entry = library + ([] if args.library_only else demo)

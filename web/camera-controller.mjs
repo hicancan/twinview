@@ -209,6 +209,7 @@ export function createCameraController({initial, camera, cameraLimits, viewer, v
         read:()=>current, apply:adjusted, interrupt, end:()=>{if (!motion) ended();},
         click: (x,y,originalEvent) => emit('click',{point:{x,y},lngLat:presented(x,y),originalEvent}),
       });
+      return input;
     },
     tick(time) {
       const active = motion;

@@ -1,247 +1,232 @@
-// Browser pointer/keyboard adapter. The host clock drives it from the renderer's
-// frame loop; the camera core owns the terrain movement and all projection.
-const radians = Math.PI / 180;
-const tolerance = 4;
-const decayMs = 180;
-const clamp = (n,a,b) => Math.max(a,Math.min(b,n));
-const difference = (a,b) => [a[0]-b[0],a[1]-b[1]];
-const distance = ([x,y]) => Math.hypot(x,y);
-const midpoint = (a,b) => [(a[0]+b[0])/2,(a[1]+b[1])/2];
-const angleDelta = (a,b) => Math.atan2(a[0]*b[1]-a[1]*b[0],a[0]*b[0]+a[1]*b[1])/radians;
+// DOM adapter only. The same Rust recognizer decides what every sample means.
+const codeMap = new Set(['KeyW','KeyA','KeyS','KeyD','ArrowUp','ArrowLeft','ArrowDown','ArrowRight',
+  'KeyQ','KeyE','PageUp','PageDown','ShiftLeft','ShiftRight']);
+const axes = v => Number.isFinite(v) ? Math.max(-1,Math.min(1,v)) : 0;
 
-export function twoFingerMotion(previous, next, towardPitch) {
-  const [a,b] = previous, [x,y] = next;
-  const old = difference(b,a), span = difference(y,x);
-  const da = difference(x,a), db = difference(y,b);
-  const from = midpoint(a,b), to = midpoint(x,y);
-  const ratio = distance(old) >= 12 && distance(span) >= 12 ? distance(span)/distance(old) : 1;
-  const turn = ratio === 1 && (distance(old) < 12 || distance(span) < 12) ? 0 : angleDelta(span,old);
-  const vertically = Math.abs(old[1]) < Math.abs(old[0]) && da[1]*db[1] > 0 &&
-    Math.abs(da[1]) > Math.abs(da[0])*1.15 && Math.abs(db[1]) > Math.abs(db[0])*1.15 &&
-    Math.abs(da[1]-db[1]) < Math.max(5,Math.abs(to[1]-from[1])*.8) &&
-    Math.abs(turn) < 8 && Math.abs(Math.log2(ratio)) < .14;
-  if (towardPitch || vertically) return {pitch:true,lean:-(to[1]-from[1])*.5};
-  return {pitch:false,from,to,turn,zoom:Math.log2(ratio)};
+export function mouseWheelSample(event,height,interpretation='auto') {
+  const scale=event.deltaMode===1 ? 16 : event.deltaMode===2 ? height : 1;
+  const delta=[event.deltaX*scale,event.deltaY*scale];
+  // The standardized control modifier identifies synthetic pinch. Browsers
+  // don't identify the physical device for unmodified wheel events.
+  const touchlike=event.deltaMode===0 &&
+    (event.deltaX!==0 || Math.abs(event.deltaY)%1!==0 || Math.abs(event.deltaY)<36);
+  const kind=event.ctrlKey ? 'trackpadPinch' :
+    (interpretation==='trackpad' || (interpretation==='auto'&&touchlike) ? 'trackpadPan' : 'wheel');
+  return {kind,delta};
+}
+export function gamepadSample(pad) {
+  if (!pad || pad.mapping!=='standard' || pad.axes.length<4) {
+    return {type:'controller',moveAxis:[0,0],lookAxis:[0,0],boost:false};
+  }
+  const [x,y,r,s]=pad.axes;
+  return {type:'controller',moveAxis:[axes(x),-axes(y)],lookAxis:[axes(r),-axes(s)],boost:!!pad.buttons[10]?.pressed};
 }
 
-export function wheelZoom(dy, mode, viewportHeight) {
-  return clamp(-dy*(mode === 1 ? 16 : mode === 2 ? viewportHeight : 1)*.002,-.85,.85);
-}
-export function inertiaStep(vx,vy,ms) {
-  const rate = Math.exp(-ms/decayMs), distance = decayMs*(1-rate);
-  return {dx:vx*distance,dy:vy*distance,vx:vx*rate,vy:vy*rate};
-}
-
-export function bindCameraInput(canvas,{read,apply,interrupt,end,click},now = () => performance.now()) {
-  const owner = canvas.ownerDocument.defaultView ?? window;
-  const listeners = new AbortController();
-  const opts = {signal:listeners.signal};
-  const pointers = new Map();
-  let previous = [], starts = [], kind = null, drag = false, wheel = null, wheelEnd = 0;
-  let samples = [], coast = null, lastTouchTap = null, gestureMode = null;
-  const previousTouchAction = canvas.style.touchAction, previousTabIndex = canvas.getAttribute('tabindex');
-  canvas.style.touchAction = 'none';
-  if (previousTabIndex === null) canvas.tabIndex = 0;
-
-  const on = (name, fn, extra) => canvas.addEventListener(name,fn,{...opts,...extra});
-  const rect = () => canvas.getBoundingClientRect();
-  const position = e => {
-    const r = rect();
-    return [e.clientX-r.left,e.clientY-r.top];
-  };
-  const points = () => [...pointers.values()].map(p=>p.point);
-  const captured = id => {
-    try { if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id); } catch (_) { /* detached */ }
-  };
-  const record = (p,time) => {
-    if (samples.length && samples.at(-1).time === time) samples.pop();
-    samples.push({p,time});
-    samples = samples.filter(sample=>time-sample.time <= 140).slice(-10);
-  };
-  function rebase() {
-    previous = points();
-    starts = previous;
-    gestureMode = null;
-    samples = [];
+export function bindCameraInput(canvas, recognizer, {read,apply,interrupt,end,click},
+  {interactive=true, now=()=>performance.now(), report=error=>console.error(error)}={}) {
+  const doc=canvas.ownerDocument, owner=doc.defaultView ?? window;
+  const events=new AbortController(), opts={signal:events.signal}, captured=new Set(), originals=new Map();
+  const callbacks=new Set(), oldAction=canvas.style.touchAction, oldTab=canvas.getAttribute('tabindex');
+  let dirty=false, active=false, disposed=false, serial=0, generation=0, gamepadIndex=null, wheelPolicy='auto';
+  let settings=JSON.parse(recognizer.settings()), heightSource=null, gyro=false, screenAngle=null;
+  const rect=()=>canvas.getBoundingClientRect();
+  const local=e=>{const r=rect();return [e.clientX-r.left,e.clientY-r.top];};
+  const on=(src,name,fn,extra)=>src.addEventListener(name,fn,{...opts,...extra});
+  function push(data, at=now()) {
+    if (disposed) return false;
+    const ok=recognizer.push(JSON.stringify(data),at);
+    dirty ||= ok;
+    return ok;
+  }
+  function release(id) {
+    try {if (canvas.hasPointerCapture(id))canvas.releasePointerCapture(id);} catch (_) { /* Detached canvas. */ }
   }
   function reset() {
-    const ids = [...pointers.keys()];
-    pointers.clear();
-    ids.forEach(captured);
-    rebase();
-    kind = null;
-    drag = false;
-    coast = wheel = lastTouchTap = null;
-    wheelEnd = 0;
+    const ids=[...captured];captured.clear();ids.forEach(release);
+    originals.clear();
+    generation++;
+    recognizer.reset();
+    active=false;dirty=true;
   }
-  function pivot() {
-    const r = rect(), p = read().padding;
-    return [(r.width+(p?.left ?? 0)-(p?.right ?? 0))/2,
-      (r.height+(p?.top ?? 0)-(p?.bottom ?? 0))/2];
+  function clock(e) {
+    const value=e.timeStamp,t=now();
+    return value>=0 && Math.abs(t-value)<60000 ? value : t;
   }
-  function adjustZoom(p, delta) {
-    apply({zoom:read().zoom+delta},p,p);
+  function pointer(e,phase) {
+    if (phase==='down') {
+      if (doc.pointerLockElement===canvas || (e.button!==0&&e.button!==2)) return;
+      if (captured.size>=2 || (captured.size && e.pointerType!=='touch')) return;
+      e.preventDefault();
+      captured.add(e.pointerId);
+      try {canvas.setPointerCapture(e.pointerId);} catch (_) { /* Synthetic or detached. */ }
+      if (e.button===0 && e.pointerType!=='touch')canvas.focus({preventScroll:true});
+    } else if (!captured.has(e.pointerId)) return;
+    if (phase==='up') serial=(serial+1)>>>0 || 1;
+    const token=phase==='up' ? serial : 0;
+    if (token) {
+      originals.set(token,e);
+      if (originals.size>32)originals.delete(originals.keys().next().value);
+    }
+    push({type:'pointer',id:e.pointerId>>>0,device:e.pointerType==='touch'?'touch':e.pointerType==='pen'?'pen':'mouse',
+      phase,point:local(e),modifiers:{rotate:e.button===2||e.ctrlKey,shift:e.shiftKey},token},clock(e));
+    if (phase==='up'||phase==='cancel') {
+      captured.delete(e.pointerId);
+      release(e.pointerId);
+    }
   }
-  function flush() {
-    const next = points();
-    if (!next.length || next.length !== previous.length || next.every((p,i)=>p===previous[i])) return;
-    if (!drag && !next.some((p,i)=>distance(difference(p,starts[i])) >= tolerance)) return;
-    if (!drag) drag = true;
-    if (next.length === 2) {
-      const m = twoFingerMotion(previous,next,gestureMode === 'pitch');
-      if (gestureMode === null) gestureMode = m.pitch ? 'pitch' : 'pinch';
-      const v = read();
-      if (gestureMode === 'pitch') {
-        apply({pitch:v.pitch+(m.lean ?? 0)});
-      } else {
-        // Once classified as pinch, don't switch to pitch merely because a
-        // subsequent sample has the same vertical movement on both contacts.
-        const a = midpoint(previous[0],previous[1]), b = midpoint(next[0],next[1]);
-        apply({zoom:v.zoom+(m.zoom ?? 0),bearing:v.bearing+(m.turn ?? 0)},a,b);
+  function key(e,pressed) {
+    if (pressed && (e.metaKey || e.altKey || e.ctrlKey)) return;
+    const zoom=e.key==='+'||e.key==='=' ? 'ZoomIn' : e.key==='-' ? 'ZoomOut' : null;
+    const code=codeMap.has(e.code) ? e.code : zoom;
+    if (!code) return;
+    // Don't consume text keys at map height, or prevent floor/browser actions
+    // elsewhere on the page. Hold Shift without trapping its key events.
+    if (pressed && (code.startsWith('Arrow')||zoom||((heightSource?.() ?? 0)>0 && !code.startsWith('Shift')))) {
+      e.preventDefault();
+    }
+    push({type:'key',key:code,pressed},clock(e));
+  }
+  function connectedPad() {
+    try {return [...(owner.navigator.getGamepads?.() ?? [])].find(p=>p?.connected&&p.mapping==='standard')?.index ?? null;}
+    catch (_) {return null;}
+  }
+  if (interactive) {
+    canvas.style.touchAction='none';
+    if (oldTab===null)canvas.tabIndex=0;
+    for (const [event,phase] of [['pointerdown','down'],['pointermove','move'],['pointerup','up'],
+      ['pointercancel','cancel'],['lostpointercapture','cancel']]) on(canvas,event,e=>pointer(e,phase));
+    on(canvas,'wheel',e=>{
+      if ((!e.deltaX&&!e.deltaY)||captured.size) return;
+      e.preventDefault();
+      const {kind,delta}=mouseWheelSample(e,rect().height,wheelPolicy);
+      push({type:'scroll',kind,point:local(e),delta},clock(e));
+    },{passive:false});
+    on(canvas,'contextmenu',e=>e.preventDefault());
+    on(canvas,'keydown',e=>key(e,true));
+    on(canvas,'keyup',e=>key(e,false));
+    on(canvas,'blur',()=>{if (doc.pointerLockElement!==canvas)reset();});
+    on(doc,'mousemove',e=>{
+      if (doc.pointerLockElement===canvas) push({type:'relativeLook',delta:[e.movementX,e.movementY]},clock(e));
+    });
+    on(doc,'pointerlockchange',()=>{if(doc.pointerLockElement!==canvas)reset();});
+    on(owner,'blur',reset);
+    on(doc,'visibilitychange',()=>{if(doc.hidden)reset();});
+    on(owner,'gamepadconnected',()=>{gamepadIndex=connectedPad();});
+    on(owner,'gamepaddisconnected',()=>{gamepadIndex=connectedPad();push(gamepadSample(null));});
+    gamepadIndex=connectedPad();
+  }
+  function orientation(e) {
+    if (!gyro || ![e.alpha,e.beta,e.gamma].every(Number.isFinite))return;
+    const angle=owner.screen.orientation?.angle ?? Number(owner.orientation ?? 0);
+    if (screenAngle!==angle){screenAngle=angle;push({type:'orientation',sample:null});}
+    const a=angle*Math.PI/180;
+    push({type:'orientation',sample:[-e.alpha,e.beta*Math.cos(a)+e.gamma*Math.sin(a)]},clock(e));
+  }
+  on(owner,'deviceorientation',orientation);
+  const api={
+    getSettings() { return {...settings}; },
+    configure(patch) {
+      if (disposed)throw Error('Input is disposed');
+      if (!patch||typeof patch!=='object'||Array.isArray(patch))throw new TypeError('expected input tuning');
+      const next={...settings};
+      for (const [key,value] of Object.entries(patch)) {
+        if (!Object.hasOwn(next,key)||typeof next[key]!==typeof value||
+            (typeof value==='number'&&!Number.isFinite(value))) throw new TypeError('invalid input setting '+key);
+        next[key]=value;
       }
-    } else if (kind === 'rotate') {
-      const [dx,dy] = difference(next[0],previous[0]), center = pivot();
-      const turn = Math.abs(previous[0][1]-center[1]) > 100 ?
-        angleDelta([previous[0][0]-center[0],next[0][1]-center[1]],difference(next[0],center)) :
-        dx*.8*(next[0][1]<center[1] ? -1 : 1);
-      const v = read();
-      apply({bearing:v.bearing+turn,pitch:v.pitch-dy*.5});
-    } else {
-      apply({},previous[0],next[0]);
-    }
-    previous = next;
-  }
-  function pointerDown(e) {
-    const touch = e.pointerType === 'touch';
-    if ((e.button !== 0 && e.button !== 2) || pointers.size >= 2 ||
-        (pointers.size && (!touch || [...pointers.values()].some(p=>!p.touch)))) return;
-    e.preventDefault();
-    interrupt();
-    coast = wheel = null;
-    wheelEnd = 0;
-    flush();
-    if (!pointers.size) {
-      const rotate = !touch && (e.button === 2 || e.ctrlKey);
-      kind = rotate ? 'rotate' : 'pan';
-      drag = false;
-      if (!touch && e.button === 0) canvas.focus({preventScroll:true});
-    } else {
-      drag = true;
-      lastTouchTap = null;
-    }
-    pointers.set(e.pointerId,{point:position(e),touch});
-    try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* detached or synthetic event */ }
-    rebase();
-    if (pointers.size === 1 && kind === 'pan') record(points()[0],now());
-  }
-  function pointerMove(e) {
-    const p = pointers.get(e.pointerId);
-    if (!p) return;
-    const at = position(e);
-    if (p.point[0] !== at[0] || p.point[1] !== at[1]) {
-      p.point = at;
-      if (pointers.size === 1 && kind === 'pan') record(at,now());
-    }
-  }
-  function pointerFinish(e) {
-    const pointer = pointers.get(e.pointerId);
-    if (!pointer) return;
-    const time = now(), release = e.type === 'pointerup';
-    if (release) {
-      pointerMove(e);
-      flush();
-    }
-    pointers.delete(e.pointerId);
-    captured(e.pointerId);
-    if (pointers.size) {
-      rebase();
-      kind = 'pan';
-      record(points()[0],time);
-      return;
-    }
-    if (release && drag && kind === 'pan' && samples.length > 1 && time - samples.at(-1).time < 135) {
-      const a = samples[0], b = samples.at(-1), dt = b.time-a.time;
-      if (dt > 0) {
-        const [dx,dy] = difference(b.p,a.p);
-        const norm = Math.max(1,distance([dx/dt,dy/dt])/2.2);
-        const [vx,vy] = [dx/(dt*norm),dy/(dt*norm)];
-        if (distance([vx,vy]) > .09) coast = {vx,vy,since:time,p:pointer.point};
+      recognizer.configure(JSON.stringify(next));settings=next;dirty=true;
+    },
+    setWheelInterpretation(policy) {
+      if (disposed)throw Error('Input is disposed');
+      if(!['auto','wheel','trackpad'].includes(policy))throw new TypeError('invalid wheel interpretation');
+      wheelPolicy=policy;
+    },
+    push,
+    onInput(callback) {
+      if (disposed)throw Error('Input is disposed');
+      if(typeof callback!=='function')throw new TypeError('expected input callback');
+      callbacks.add(callback);return ()=>callbacks.delete(callback);
+    },
+    setHeightSource(source) {
+      if (disposed)throw Error('Input is disposed');
+      if(source!==null&&typeof source!=='function')throw new TypeError('expected a function of the current camera height');
+      heightSource=source;dirty=true;
+    },
+    weightFromHeight(eye,walkAt,mapAt) {
+      if (disposed)throw Error('Input is disposed');
+      return recognizer.height_blend(eye,walkAt,mapAt);
+    },
+    async requestPointerLock() {
+      if(disposed||!interactive||!canvas.requestPointerLock)return false;
+      if(doc.pointerLockElement===canvas)return true;
+      canvas.focus({preventScroll:true});
+      return new Promise(resolve=>{
+        const done=()=>{clearTimeout(timer);doc.removeEventListener('pointerlockchange',done);
+          doc.removeEventListener('pointerlockerror',done);resolve(doc.pointerLockElement===canvas);};
+        const timer=setTimeout(done,900);
+        doc.addEventListener('pointerlockchange',done,{once:true});
+        doc.addEventListener('pointerlockerror',done,{once:true});
+        try {canvas.requestPointerLock()?.catch(done);} catch (_) {done();}
+      });
+    },
+    releasePointerLock() {if(doc.pointerLockElement===canvas)doc.exitPointerLock();},
+    async enableGyroscope(enabled) {
+      if(typeof enabled!=='boolean')throw new TypeError('enabled must be boolean');
+      if(disposed)return false;
+      if(!enabled){gyro=false;screenAngle=null;push({type:'orientation',sample:null});return false;}
+      const Sensor=owner.DeviceOrientationEvent;
+      if(!Sensor)return false;
+      try {
+        if(Sensor.requestPermission && await Sensor.requestPermission()!=='granted')return false;
+        if(disposed)return false;
+        gyro=true;return true;
+      } catch (_) {return false;}
+    },
+  };
+  return {api,reset,
+    tick(time) {
+      if (gamepadIndex!==null) {
+        let pad;
+        try {pad=owner.navigator.getGamepads?.()?.[gamepadIndex];} catch (_) { /* Restricted documents. */ }
+        push(gamepadSample(pad),time);
+        if(!pad?.connected)gamepadIndex=connectedPad();
       }
-    }
-    if (release && !drag && kind === 'pan' && e.button === 0) {
-      const p = pointer.point, r = rect();
-      if (p[0] >= 0 && p[1] >= 0 && p[0] < r.width && p[1] < r.height) {
-        if (pointer.touch && lastTouchTap && time-lastTouchTap.time < 320 && distance(difference(p,lastTouchTap.p)) < 24) {
-          adjustZoom(p,1); lastTouchTap = null;
+      if(!dirty&&!active&&!callbacks.size)return;
+      dirty=false;
+      const {width,height}=rect(), bearing=read().bearing;
+      let weight=0;
+      try {weight=heightSource?.() ?? 0;} catch (e) {report(e);}
+      const value=JSON.parse(recognizer.frame(Math.max(1,width),Math.max(1,height),bearing,Number.isFinite(weight)?weight:0,time));
+      if(value.interrupted)interrupt();
+      const currentGeneration=generation;
+      for(const action of value.map) {
+        if(disposed||generation!==currentGeneration)break;
+        if (action.type==='click') {
+          click(...action.point,originals.get(action.token) ?? null);
         } else {
-          lastTouchTap = pointer.touch ? {p,time} : null;
-          click(...p,e);
+          const v=read();
+          apply({zoom:v.zoom+action.zoomDelta,bearing:v.bearing+action.bearingDelta,
+            pitch:v.pitch+action.pitchDelta},action.before,action.after);
         }
       }
-    }
-    rebase();
-    kind = null;
-    drag = false;
-    if (!coast) end();
-  }
-  on('pointerdown',pointerDown);
-  on('pointermove',pointerMove);
-  for (const event of ['pointerup','pointercancel','lostpointercapture']) on(event,pointerFinish);
-  on('contextmenu', e=>e.preventDefault());
-  on('wheel',e=>{
-    e.preventDefault();
-    if (pointers.size || !e.deltaY) return;
-    interrupt(); coast = null;
-    const p = position(e), d = wheelZoom(e.deltaY,e.deltaMode,rect().height);
-    wheel = {p,delta:clamp((wheel?.delta ?? 0)+d,-1.75,1.75)};
-    wheelEnd = now()+100;
-  },{passive:false});
-  on('dblclick',e=>{
-    if (e.button !== 0 || e.ctrlKey) return;
-    e.preventDefault();
-    interrupt(); coast = null;
-    adjustZoom(position(e),e.shiftKey ? -1 : 1);
-    end();
-  });
-  on('keydown',e=>{
-    const arrows = {ArrowLeft:[-60,0],ArrowRight:[60,0],ArrowUp:[0,-60],ArrowDown:[0,60]};
-    const delta = arrows[e.key];
-    if (e.altKey || e.metaKey || e.ctrlKey || (!delta && !['+','=','-'].includes(e.key))) return;
-    e.preventDefault();
-    interrupt(); coast = null;
-    const p = pivot();
-    if (delta && e.shiftKey) {
-      const v = read();
-      apply({bearing:v.bearing+delta[0]*.1,pitch:v.pitch-delta[1]*.1});
-    } else if (delta) {
-      apply({},p,[p[0]-delta[0],p[1]-delta[1]]);
-    } else adjustZoom(p,e.key === '-' ? -1 : 1);
-    end();
-  });
-  owner.addEventListener('blur',()=>{reset();end();},opts);
-  return {
-    tick(time) {
-      flush();
-      if (wheel) {
-        const {p,delta} = wheel;
-        wheel = null;
-        adjustZoom(p,delta);
-      }
-      if (wheelEnd && time >= wheelEnd) { wheelEnd=0; end(); }
-      if (coast) {
-        const dt = clamp(time-coast.since,0,32);
-        const step = inertiaStep(coast.vx,coast.vy,dt);
-        const [x,y] = coast.p;
-        if (dt) apply({},coast.p,[x+step.dx,y+step.dy]);
-        coast = {vx:step.vx,vy:step.vy,since:time,p:coast.p};
-        if (distance([coast.vx,coast.vy]) < .015) { coast=null; end(); }
+      if (!value.pending)originals.clear();
+      if (disposed||generation!==currentGeneration)return;
+      active=value.active;
+      dirty ||= value.pending;
+      if (!active)end();
+      for(const fn of [...callbacks]) {
+        if(disposed)break;
+        try {fn(value);} catch (error) {report(error);}
       }
     },
-    reset,
     dispose() {
-      listeners.abort(); reset();
-      canvas.style.touchAction = previousTouchAction;
-      if (previousTabIndex === null) canvas.removeAttribute('tabindex');
+      if(disposed)return;
+      events.abort();api.releasePointerLock();reset();callbacks.clear();recognizer.free();
+      disposed=true;
+      if(interactive) {
+        canvas.style.touchAction=oldAction;
+        if(oldTab===null)canvas.removeAttribute('tabindex');
+      }
     },
   };
 }

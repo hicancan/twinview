@@ -94,7 +94,8 @@ export async function attach(canvas, {manifestUrl,packUrl,transparentSky = false
       inUse.delete(canvas);
     };
     active = createRuntime({canvas,viewer,manifest,reader,transport,variant,backend,adapter:viewer.adapter(),
-      camera,cameraLimits,bindInput:interactive ? handlers=>bindCameraInput(canvas,handlers) : undefined,
+      camera,cameraLimits,bindInput:handlers=>bindCameraInput(canvas,viewer.input_recognizer(),handlers,
+        {interactive,report:e=>window.reportError ? window.reportError(e) : console.error(e)}),
       env:{epoch,size:()=>measured,measure:onResize,now:()=>performance.now(),
         reducedMotion:()=>window.matchMedia('(prefers-reduced-motion: reduce)').matches,
         raf:requestAnimationFrame.bind(window),
