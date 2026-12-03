@@ -5,12 +5,25 @@ struct Palette {entries:array<Material,64>}
 @group(0) @binding(2) var shadow_near:texture_depth_2d;
 @group(0) @binding(3) var shadow_far:texture_depth_2d;
 @group(0) @binding(4) var shadow_sample:sampler_comparison;
+@group(0) @binding(5) var lamp_field:texture_2d<f32>;
+@group(0) @binding(6) var lamp_sampler:sampler;
+fn lamps_on(h:f32)->f32 { return 1.-smoothstep(-.105,.022,h); }
+fn road_lamp(p:vec2<f32>, normal:f32, h:f32)->f32 {
+    if h>=.022 || normal<=.6 {return 0.;}
+    let u=(p-frame.lamp_mapping.xy)*frame.lamp_mapping.zw;
+    if any(u<=vec2<f32>(0.)) || any(u>=vec2<f32>(1.)) {return 0.;}
+    return textureSampleLevel(lamp_field,lamp_sampler,u,0.).r*normal*lamps_on(h);
+}
 struct In {@location(0) p:vec3<f32>,@location(1) n:vec3<f32>,@location(2) uv:vec2<f32>,@location(3) ao:f32,@location(4) mat:u32,@location(5) lit:f32,@location(6) building:u32}
 struct V {@builtin(position) clip:vec4<f32>,@location(0) p:vec3<f32>,@location(1) n:vec3<f32>,@location(2) uv:vec2<f32>,@location(3) ao:f32,@location(4) @interpolate(flat) mat:u32,@location(5) features:vec2<f32>}
 fn mesh_vertex(i:In,vp:mat4x4<f32>)->V {
     let p=building_position(i.p,i.building,frame.presentation.x);
     let n=building_normal(i.n,i.building,frame.presentation.x);
-    return V(vp*vec4<f32>(p,1.),p,n,i.uv,i.ao,i.mat,vec2<f32>(i.lit,f32(ground_material_key(i.building))));
+    let ground_key=ground_material_key(i.building);
+    // A low, walked terrace can belong to a building without being a facade.
+    // Carry one fractional tag; rounded material keys and flattening stay intact.
+    let terrace=ground_key>0u && i.p.z-base_metres(i.building)<1.8;
+    return V(vp*vec4<f32>(p,1.),p,n,i.uv,i.ao,i.mat,vec2<f32>(i.lit,f32(ground_key)+select(0.,.25,terrace)));
 }
 @vertex fn vs(i:In)->V{ return mesh_vertex(i,frame.vp); }
 fn hash(p:vec2<f32>)->f32{let v=fract(vec3<f32>(p.xyx)*vec3<f32>(0.1031,0.11369,0.13787));let r=v+dot(v,v.yzx+19.19);return fract((r.x+r.y)*r.z);}
@@ -104,7 +117,7 @@ fn room_appearance(base:vec3<f32>,code:f32,emission:f32,day:f32)->vec3<f32> {
  let room_mode=code+select(0.0,8.0,highlighted);
  var color=base;
  if room_mode>0.5 && room_mode<1.5 {
-    color+=emission*(1.0-day)*vec3<f32>(2.7,1.65,0.48);
+    color+=emission*(1.0-day)*vec3<f32>(2.7,1.65,0.48)*(1.+1.10*night_amount(frame.sun.z));
  } else if room_mode < -0.5 && emission > 0.0 {
     let usage=select(vec3<f32>(0.05,0.63,0.40),vec3<f32>(0.92,0.26,0.06),room_mode < -1.5);
     color=mix(color,usage*0.64,0.54)+usage*(1.0-day)*0.65;
@@ -117,7 +130,8 @@ fn room_appearance(base:vec3<f32>,code:f32,emission:f32,day:f32)->vec3<f32> {
  var n=normalize(i.n);var base=m.base_rough.rgb;let rough=max(m.base_rough.w,.05);let metal=m.joint_metal.w;
  let world_footprint=length(fwidth(i.p.xy));
  let variation=m.extra.x;let size=max(m.size_joint_kind.xy,vec2<f32>(.001));let t=frame.screen.z;
- let card=i.features.x>=2.;
+ let bulb=i.features.x>20.;
+ let card=i.features.x>=2.&&!bulb;
  if card && crown_coverage(uv,i.features.x-2.)<0. {discard;}
  if kind==1u||kind==2u||kind==4u {base=masonry(base,m.joint_metal.rgb,uv,width,i.p,size,m.size_joint_kind.z,variation,kind);}
  if kind==3u{base*=1.+variation*(noise(uv*1.7)+.45*noise(uv*9.)-.72);}
@@ -178,9 +192,25 @@ fn room_appearance(base:vec3<f32>,code:f32,emission:f32,day:f32)->vec3<f32> {
         +(sky_env+glint*direct*shadow*1.6)*env_fresnel
         +spec*irradiance*nl*shadow*0.22;
  }
+ color+=moon_fill(base,n,light,ao);
+ if (kind==4u || kind==5u || kind==6u) && i.features.y<.5 {
+    let induction=road_lamp(i.p.xy,n.z,frame.sun.z);
+    color+=base*induction*vec3<f32>(1.,.56,.23)*select(.51,.92,kind==5u);
+ }
+ if bulb {color+=lamps_on(frame.sun.z)*vec3<f32>(5.7,2.8,.82);}
+
  color=building_fade(room_appearance(color,i.features.x,m.extra.y,day),i.features.y,day,shadow);
  let depth=clamp(log2(1.+distance(frame.eye.xyz,i.p))/13.,0.,1.);let dd=round(depth*65534.);
- let category=select(select(1.0,0.75,kind==7u),0.60,kind==9u);
+ // Reflective kinds retain their categories. Opaque subtypes drive only the
+ // low-light tone rails; daylight coverage, depth and AA tests still see 1 bit.
+ var category=select(select(1.0,0.75,kind==7u),0.60,kind==9u);
+ if i.features.y>.5 && category==1. {category=.989;}
+ if n.z>.65 && i.features.y<.5 {
+   if kind==5u {category=.925;}
+   if kind==6u {category=.946;}
+   if kind==4u || kind==3u || kind==1u {category=.967;}
+ }
+ if n.z>.65 && kind==4u && fract(i.features.y)>.1 {category=.967;}
  var o:Out;o.hdr=vec4<f32>(sqrt(max(color,vec3<f32>(0.0))/(1.+max(color,vec3<f32>(0.0)))),category);o.nd=vec4<f32>(oct(n),floor(dd/256.)/255.,(dd-256.*floor(dd/256.))/255.);return o;
 }
 
@@ -190,7 +220,7 @@ fn room_appearance(base:vec3<f32>,code:f32,emission:f32,day:f32)->vec3<f32> {
     let m=palette.entries[min(i.mat,63u)];
     let kind=u32(m.size_joint_kind.w+.5);
     if i.p.z<frame.water.x+.020 || kind==9u { discard; }
-    if i.features.x>=2. && crown_coverage(i.uv,i.features.x-2.)<0. { discard; }
+    if i.features.x>=2. && i.features.x<4. && crown_coverage(i.uv,i.features.x-2.)<0. { discard; }
     var base=m.base_rough.rgb; let n=normalize(i.n);
     let day=daylight(frame.sun.z);
     if kind==10u && i.features.x>=2. {
@@ -199,7 +229,8 @@ fn room_appearance(base:vec3<f32>,code:f32,emission:f32,day:f32)->vec3<f32> {
     let diffuse=clamp(dot(n,frame.sun.xyz),0.,1.);
     let ambient=mix(vec3<f32>(.025,.03,.058),vec3<f32>(.255,.30,.36),day);
     let visibility=cast_shadow(i.p,n,frame.sun.z);
-    let surface=room_appearance(base*(ambient+solar_tint(frame.sun.z)*diffuse*day*.78*visibility)*(.46+.54*i.ao),i.features.x,m.extra.y,day);
-    let lit=building_fade(surface,i.features.y,day,visibility);
+    let surface=room_appearance(base*(ambient+solar_tint(frame.sun.z)*diffuse*day*.78*visibility)*(.46+.54*i.ao)+moon_fill(base,n,frame.sun.xyz,i.ao),i.features.x,m.extra.y,day);
+    let bulb=select(vec3<f32>(0.),lamps_on(frame.sun.z)*vec3<f32>(5.7,2.8,.82),i.features.x>20.);
+    let lit=building_fade(surface+bulb,i.features.y,day,visibility);
     return vec4<f32>(sqrt(max(lit,vec3<f32>(0.))/(1.+max(lit,vec3<f32>(0.)))),1.);
 }

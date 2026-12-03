@@ -8,10 +8,12 @@ pub mod input;
 #[cfg(target_os = "windows")]
 pub mod input_xinput;
 pub mod look;
+mod night;
 pub mod overlay;
 mod overlay_gpu;
 pub mod scene;
 pub mod terrain;
+pub mod visibility;
 pub fn orbit(seconds: f32, w: u32, h: u32) -> scene::Camera {
     let a = seconds * std::f32::consts::TAU / 30.;
     let target = glam::Vec3::new(-40., -545., 8.);

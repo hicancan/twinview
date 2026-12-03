@@ -138,7 +138,7 @@ renderer.setFade(1);
 renderer.setHidden([]);
 renderer.setFlatten(1);
 renderer.setFade(0);
-renderer.setAppearance('auto');
+renderer.setGrade('normal');
 ```
 
 Hidden canonical buildings are absent from coarse/detail, picking, shadows
@@ -150,6 +150,26 @@ mixes building color toward the local authored ground tone up to 72%, without
 making geometry translucent. The renderer does not animate setters. Changing
 flatten or fade is a frame-uniform update and performs no mesh rebuild.
 
-Appearance defaults to `auto` (specified time and solar elevation). Use
-`light` or `dark` to force fixed day or night lighting. Those modes leave room
-state and the specified time intact; switching back to auto uses that time.
+`setGrade('normal' | 'dark')` changes the display grade only. Normal is the
+default. `setTime` still controls solar direction, shadows, dusk and the
+night envelope of the room and road emitters. Grade does not rewrite time or
+enable any room. The previous fixed time-of-day override is not part of the API.
+
+Use one batch to test projected HTML anchors without ray-casting from the
+browser. Input height is in the campus vertical datum, like `project`:
+
+```ts
+const visible = await renderer.visible(anchors);
+```
+
+Results match the input order. Unavailable depth, points behind the near
+plane, and points outside the rendered viewport are false. A wall or
+terrain surface occludes points beyond a 30 cm along-ray placement allowance.
+The query samples the most recently submitted frame at dispatch using its
+camera, not the next requested camera. Consumers should ignore stale
+results if a newer camera or label layout supersedes the request. Empty
+input returns an empty array; 4,096 points per call, two GPU readbacks on
+the wire, and at most 8,192 further waiting points. Calls in the same tick
+can share one batch. The query does not request chunks, read a full buffer,
+or block presentation. Native callers use the same depth atlas through
+`Renderer::query_visibility` and poll each ticket on their render loop.

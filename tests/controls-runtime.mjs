@@ -19,7 +19,7 @@ test('presentation calls coalesce without reloading scene data or overwriting ro
       map_camera:(view,w,h,pw,ph)=>JSON.stringify(sceneCamera(JSON.parse(view),scene.origin_easting_northing,w,h,pw,ph)),
       frame:(_,time)=>calls.push(['draw',time]),
       needed:()=>[], set_hidden:ids=>calls.push(['hidden',...ids]),
-      set_appearance:value=>calls.push(['appearance',value]),
+      set_grade:value=>calls.push(['grade',value]),
       set_building_view:(scale,fade)=>calls.push(['presentation',scale,fade]),
       room_states:(ids,states)=>calls.push(['rooms',[...ids],[...states]]),
     },
@@ -31,22 +31,22 @@ test('presentation calls coalesce without reloading scene data or overwriting ro
   r.setTime(new Date(iso));
   r.setRoomStates(new Map([['仙林/教3-601','lit']]));
   r.setHidden(['仙林/教3','仙林/教3','仙林/教3-601','未知']);
-  r.setAppearance('dark');
+  r.setGrade('dark');
   for (let i=0;i<150;i++) { r.setFlatten(1-i/180);r.setFade(i/150); }
   r.setFlatten(.14);r.setFade(1);
   assert.equal(calls.length,1,'setters must not synchronously repaint or reconfigure');
   draw(25);
   assert.deepEqual(calls.slice(1),[
-    ['hidden',0],['appearance',2],['presentation',.14,1],['rooms',[0],[1]],['draw',iso],
+    ['hidden',0],['grade',true],['presentation',.14,1],['rooms',[0],[1]],['draw',iso],
   ]);
-  r.setHidden(['仙林/教3']);r.setFlatten(.14);r.setFade(1);r.setAppearance('dark');
+  r.setHidden(['仙林/教3']);r.setFlatten(.14);r.setFade(1);r.setGrade('dark');
   draw(41);
   assert.deepEqual(calls.at(-1),['draw',iso]);
-  r.setHidden([]);r.setAppearance('auto');r.setFlatten(1);r.setFade(0);
+  r.setHidden([]);r.setGrade('normal');r.setFlatten(1);r.setFade(0);
   draw(57);
-  assert.deepEqual(calls.slice(-4),[['hidden'],['appearance',0],['presentation',1,0],['draw',iso]]);
+  assert.deepEqual(calls.slice(-4),[['hidden'],['grade',false],['presentation',1,0],['draw',iso]]);
   assert.throws(()=>r.setHidden(['仙林/教3',12]),TypeError);
-  assert.throws(()=>r.setAppearance('follow-system'),TypeError);
+  assert.throws(()=>r.setGrade('follow-system'),TypeError);
   assert.throws(()=>r.setFlatten(NaN),RangeError);
   assert.throws(()=>r.setFade(2),RangeError);
   r.dispose();

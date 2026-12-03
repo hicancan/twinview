@@ -1,10 +1,10 @@
 import {geoScenePoint, shiftCenter} from './camera.mjs';
 import {createCameraController} from './camera-controller.mjs';
 import {intervals, projection} from './map.mjs';
+import {labelVisibility} from './visibility.mjs';
 
 const NONE = 0xffffffff;
 const modes = new Map([['lit',1],['free',2],['busy',3]]);
-const appearances = new Map([['auto',0],['light',1],['dark',2]]);
 function unit(value, name) {
   if (!Number.isFinite(value) || value < 0 || value > 1) {
     throw new RangeError(`${name} must be a finite number in [0, 1]`);
@@ -15,6 +15,7 @@ const noHit = () => ({building:null,room:null});
 export function createRuntime({canvas,viewer,manifest,reader,transport,variant,backend,adapter,
   camera: initialCamera,cameraLimits,bindInput,env}) {
   const origin = [...manifest.origin_easting_northing];
+  const labelDepth = labelVisibility(viewer,origin);
   const buildings = Object.freeze([...manifest.buildings]), rooms = Object.freeze([...manifest.rooms]);
   const buildingIndex = new Map(buildings.map((id,i)=>[id,i]));
   const roomIndex = new Map(rooms.map((id,i)=>[id,i]));
@@ -27,7 +28,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
   const stopObservingVisibility = env.visibility?.(resetTiming);
   let roomModes = new Map(), nextRoomModes = null, highlight = null, changedHighlight = false;
   let hidden = new Set(), nextHidden = null;
-  let appearance = 0, flatten = 1, fade = 0, appearanceDirty = false, buildingViewDirty = false;
+  let dark = false, flatten = 1, fade = 0, gradeDirty = false, buildingViewDirty = false;
 
   let routesActive = false, routeViewport;
   function routeView() {
@@ -119,9 +120,9 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
         hidden = nextHidden;
         nextHidden = null;
       }
-      if (appearanceDirty) {
-        viewer.set_appearance(appearance);
-        appearanceDirty = false;
+      if (gradeDirty) {
+        viewer.set_grade(dark);
+        gradeDirty = false;
       }
       if (buildingViewDirty) {
         viewer.set_building_view(flatten,fade);
@@ -140,6 +141,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       // The caller can call setCamera 120 times/s, but this is the only work site.
       viewer.frame(sceneJSON,time,Math.max(0,(now-started)/1000));
       drawnJSON = sceneJSON;
+      labelDepth.tick();
       if (initial) return;
       if (presentedId !== null && firstDetail === null && viewer.detail_in_view(presentedId,drawnJSON)) {
         firstDetail = now-started;
@@ -171,6 +173,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
     camera.dispose();
     stopObservingVisibility?.();
     env.abort();
+    labelDepth.dispose();
     viewer.free?.();
     listeners.clear();
   }
@@ -205,11 +208,11 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       const target = nextHidden || hidden;
       if (target.size !== next.size || [...next].some(id=>!target.has(id))) nextHidden=next;
     },
-    setAppearance(mode) {
+    setGrade(grade) {
       verify();
-      if (!appearances.has(mode)) throw new TypeError('appearance must be auto, light, or dark');
-      const next = appearances.get(mode);
-      if (next !== appearance) { appearance=next; appearanceDirty=true; }
+      if (grade !== 'normal' && grade !== 'dark') throw new TypeError('grade must be normal or dark');
+      const next = grade === 'dark';
+      if (next !== dark) { dark=next; gradeDirty=true; }
     },
     setFlatten(scale) {
       verify();
@@ -269,6 +272,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       const p = toScreen(geoScenePoint(point,origin));
       return p ? {x:p[0],y:p[1],depthM:p[2]} : null;
     },
+    visible: labelDepth.visible,
     onFrame(callback) {
       verify();
       if (typeof callback !== 'function') throw new TypeError('expected a frame callback');

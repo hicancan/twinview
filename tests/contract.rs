@@ -335,3 +335,41 @@ fn cross_check_compiler_pack() {
         eager.len()
     );
 }
+
+#[test]
+fn label_depth_readback_uses_last_frame_and_preserves_atlas_order() {
+    if std::env::var_os("TWIN_VISIBILITY_GPU").is_none() {
+        return;
+    }
+    use twinview::gpu::Renderer;
+    let (mut scene, detail) = setup();
+    scene.add(0, &detail).unwrap();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::util::backend_bits_from_env().unwrap_or(wgpu::Backends::PRIMARY),
+        ..Default::default()
+    });
+    let c = Camera::looking(Vec3::new(0.,-4.,10.), Vec3::ZERO, 320, 180);
+    let (mut r,_) = pollster::block_on(Renderer::create(&instance,None,&scene,c.width,c.height)).unwrap();
+    let out = r.device.create_texture(&wgpu::TextureDescriptor{
+        label:Some("label depth fixture"),
+        size:wgpu::Extent3d { width:c.width,height:c.height,depth_or_array_layers:1 },
+        mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format:r.format,
+        usage:wgpu::TextureUsages::RENDER_ATTACHMENT,view_formats:&[],
+    }).create_view(&Default::default());
+    let eye_points = [[0.,0.,3.],[0.,0.,0.5],[0.,0.,2.],[35.,0.,1.],[0.,-10.,16.]];
+    let batch: Vec<_> = eye_points.into_iter().cycle().take(799).collect();
+    let expected: Vec<_> = [true,false,true,false,false].into_iter().cycle().take(799).collect();
+    assert_eq!(r.query_visibility(&eye_points).unwrap().try_take().unwrap(), Some(vec![false;5]));
+    let daylight = sun("2026-06-21T12:00:00+08:00").unwrap();
+    r.draw(&out,&c,daylight,0.);
+    let mut one = r.query_visibility(&batch).unwrap();
+    r.draw(&out,&Camera::looking(Vec3::new(0.,-4.,10.),Vec3::new(100.,-4.,10.1),320,180),daylight,0.);
+    let mut two = r.query_visibility(&eye_points).unwrap();
+    assert!(r.query_visibility(&eye_points).is_err(), "must bound GPU batches");
+    r.device.poll(wgpu::Maintain::Wait);
+    assert_eq!(one.try_take().unwrap(), Some(expected));
+    assert_eq!(two.try_take().unwrap(), Some(vec![false, false, false, true, false]));
+    assert!(one.try_take().unwrap().is_none());
+    r.resize(319,179);
+    assert_eq!(r.query_visibility(&eye_points).unwrap().try_take().unwrap(),Some(vec![false;5]));
+}

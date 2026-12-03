@@ -3,7 +3,7 @@
 mod native {
     use anyhow::{ensure, Context, Result};
     use twinview::{
-        gpu::Renderer,
+        gpu::{Grade, Renderer},
         orbit,
         scene::{sun, Camera, Manifest, Scene},
     };
@@ -123,6 +123,11 @@ mod native {
         }
         let time = value("--time").unwrap_or("2026-06-21T10:00:00+08:00".into());
         let sun = sun(&time)?;
+        let grade = match value("--grade").as_deref().unwrap_or("normal") {
+            "normal" => Grade::Normal,
+            "dark" => Grade::Dark,
+            _ => anyhow::bail!("grade must be normal or dark"),
+        };
         let bench = std::env::args().any(|a| a == "--bench");
         let cam = if let Some(p) = value("--camera") {
             ensure!(
@@ -144,11 +149,12 @@ mod native {
             ..Default::default()
         });
         if std::env::args().any(|a| a == "--view") {
-            return view(instance, scene, file, bytes, sun, cam);
+            return view(instance, scene, file, bytes, sun, cam, grade);
         }
         let (mut r, _) = pollster::block_on(Renderer::create(
             &instance, None, &scene, cam.width, cam.height,
         ))?;
+        r.set_grade(grade);
         let out = tex(&r, cam.width, cam.height);
         let target = out.create_view(&Default::default());
         r.draw(&target, &cam, sun, 0.);
@@ -237,6 +243,7 @@ mod native {
                     "first_frame_decoded_eager_bytes":scene.manifest.eager.raw_length,
                     "lake_plane_m":r.lake_plane().map(|p| p.level),
                     "planar_pass":r.mirror_buffer(&cam).is_some(),
+                    "procedural_road_lamps":r.night_lamp_count(),
                 })
             );
         }
@@ -250,6 +257,7 @@ mod native {
         mut bytes: u64,
         sun: Vec3,
         mut cam: Camera,
+        grade: Grade,
     ) -> Result<()> {
         let ev = EventLoop::new()?;
         let win = Arc::new(
@@ -267,6 +275,7 @@ mod native {
             cam.width,
             cam.height,
         ))?;
+        r.set_grade(grade);
         let cfg = cfg.as_mut().context("no surface config")?;
         let start = Instant::now();
         let mut eager_presented = false;

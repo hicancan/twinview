@@ -82,6 +82,52 @@ fn aces(c:vec3<f32>)->vec3<f32> {
     let b=v*(0.983729*v+0.4329510)+0.238081;
     return clamp(output*(a/b),vec3<f32>(0.),vec3<f32>(1.));
 }
+fn display_rgb(c:vec3<f32>)->vec3<f32> {
+    return select(c*12.92,1.055*pow(c,vec3<f32>(1./2.4))-.055,c>vec3<f32>(.0031308));
+}
+fn linear_rgb(c:vec3<f32>)->vec3<f32> {
+    return select(c/12.92,pow((c+.055)/1.055,vec3<f32>(2.4)),c>vec3<f32>(.04045));
+}
+fn night_contrast(display:vec3<f32>, category:f32, amount:f32)->vec3<f32> {
+    let before=luma(display);
+    var desired=before;
+    if category<.5 {
+        desired=max(before,.245+before*.13);
+    } else if category<.68 {
+        desired=max(before,.240+before*.18);
+    } else if category>.911 && category<.935 {
+        // Keep the carriageway readable against grass, even outside a lamp pool.
+        desired=.140+.36*before;
+    } else if category>.935 && category<.955 {
+        desired=.365+.23*before;
+    } else if category>.955 && category<.976 {
+        desired=.630+.21*before;
+    } else if category>.976 && category<.996 {
+        desired=.313+.35*before;
+    } else if category>.9 {
+        desired=max(before,.214+.17*before);
+    }
+    let luminance=mix(before,desired,amount);
+    // Retain chroma and fine material structure without making cool fill blue paint.
+    let tint=vec3<f32>(-.041,-.004,.161);
+    let shifted=vec3<f32>(luminance)+(display-vec3<f32>(before))*mix(1.,.65,amount)+tint*amount*max(0.,luminance-before);
+    return clamp(shifted,vec3<f32>(0.),vec3<f32>(1.));
+}
+fn morning_surface(display:vec3<f32>, category:f32, amount:f32)->vec3<f32> {
+    let before=luma(display);
+    var floor=before;
+    // Lift dark mapped asphalt, vegetation and stone without flattening the
+    // long cast shadows. Sky, facades, emitters and reflection stay ungraded.
+    if category>.911 && category<.935 {
+        floor=.088+.33*before;
+    } else if category>.935 && category<.955 {
+        floor=.288+.31*before;
+    } else if category>.955 && category<.976 {
+        floor=.451+.32*before;
+    }
+    let fill=max(0.,floor-before)*amount;
+    return clamp(display+fill*vec3<f32>(.87,1.006,1.29),vec3<f32>(0.),vec3<f32>(1.));
+}
 @fragment fn fs(i:V)->@location(0)vec4<f32> {
     let p=i.uv;let texel=1./f.screen.xy;
     let pixel=textureSampleLevel(scene,samp,p,0.);
@@ -93,7 +139,9 @@ fn aces(c:vec3<f32>)->vec3<f32> {
     let direct=ray(p);
     let day=daylight(f.sun.z);
     // Exposure rises slowly as the sun lowers; luminance at night still stays night-like.
-    let exposure=mix(2.1,1.12,day)*(1.0+0.16*day*(1.0-smoothstep(0.05,0.45,f.sun.z)));
+    let low_light=night_amount(f.sun.z);
+    let sunrise_fill=morning_fill(f.sun.xyz);
+    let exposure=mix(2.1,1.12,day)*(1.0+0.16*day*(1.0-smoothstep(0.05,0.45,f.sun.z)))+.27*low_light;
     var color=hdr(pixel.rgb);
     let normal=oct_decode(ndata.rg);
     let at=direct*d;
@@ -147,9 +195,14 @@ fn aces(c:vec3<f32>)->vec3<f32> {
     }
     color+=bloom*0.032;
     let mapped=aces(color*exposure);
-    var out=mapped;
-    if f.screen.w>.5 {
-        out=select(mapped*12.92,1.055*pow(mapped,vec3<f32>(1./2.4))-.055,mapped>vec3<f32>(.0031308));
+    // Keep the existing daylight resolve without low-light remapping.
+    if low_light<=0. && sunrise_fill<=0. && f.presentation.w<.5 {
+        return vec4<f32>(select(mapped,display_rgb(mapped),f.screen.w>.5),1.);
     }
-    return vec4<f32>(out,1.);
+    var display=night_contrast(display_rgb(mapped),pixel.a,low_light);
+    if sunrise_fill>0. {display=morning_surface(display,pixel.a,sunrise_fill);}
+    if f.presentation.w>.5 {
+        display=mix(vec3<f32>(luma(display)),display,.70)*select(.70,.67,pixel.a<.5);
+    }
+    return vec4<f32>(select(linear_rgb(display),display,f.screen.w>.5),1.);
 }

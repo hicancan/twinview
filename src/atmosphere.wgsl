@@ -31,7 +31,7 @@ fn sky_radiance(rd:vec3<f32>,sun:vec3<f32>,disk:f32)->vec3<f32>{
     let visible=smoothstep(-.017,.006,h);
     let sun_disk=solar*smoothstep(.999979,.999989,mu)*disk*visible*5.5;
     let aureole=solar*visible*(.041*forward_haze+.11*pow(max(mu,0.),89.));
-    return night+(sky_blue+day_white)*is_day+twilight_blue+warm_belt+anti_solar+aureole+sun_disk;
+    return night+(sky_blue+day_white)*is_day+twilight_blue+warm_belt+anti_solar+aureole+sun_disk+night_sky(sun,rd,disk);
 }
 
 fn haze_radiance(direction:vec3<f32>,sun:vec3<f32>)->vec3<f32>{

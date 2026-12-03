@@ -3,6 +3,7 @@ export type {DeviceInput, InputEvent, InputFrame, InputKey, InputSettings, Joyst
   LookAngles, MapInputAction, ScreenXY, StickAxes, WalkInput} from './input.js';
 export type EntityId = string;
 export type LngLat = readonly [longitude: number, latitude: number];
+/** Height is relative to the campus vertical datum, not above local ground. */
 export type LngLatHeight = readonly [longitude: number, latitude: number, heightM: number];
 
 export interface Camera {
@@ -67,7 +68,7 @@ export interface CameraEvents {
 }
 
 export type RoomState = 'lit' | 'free' | 'busy';
-export type Appearance = 'auto' | 'light' | 'dark';
+export type Grade = 'normal' | 'dark';
 export interface PickResult {
   building: EntityId | null;
   /** Visible room in the open floor or an authored façade binding. */
@@ -197,8 +198,8 @@ export interface Twinview {
   setRoomStates(states: ReadonlyMap<EntityId, RoomState>): void;
   /** Replace hidden canonical building IDs. Pass [] to show all. Unknown/room IDs are ignored. */
   setHidden(ids: readonly EntityId[]): void;
-  /** Default auto uses the supplied time; light and dark force fixed day/night lighting. */
-  setAppearance(mode: Appearance): void;
+  /** Darker display grade only. Time still determines the sun, shadows and room lighting. */
+  setGrade(grade: Grade): void;
   /** Building height multiplier in [0,1] relative to each base. Default 1. */
   setFlatten(scale: number): void;
   /** Blend building shading toward local ground, up to 72% at amount 1. Default 0. */
@@ -224,6 +225,11 @@ export interface Twinview {
   unproject(x: number, y: number, heightM?: number): LngLatHeight | null;
   /** Packed terrain/water elevation in metres relative to campus datum, or null outside coverage. */
   groundHeight(point: LngLat): number | null;
+  /** Async visibility against the last drawn depth at dispatch. Same spatial convention as project.
+   *  Results follow input order; occluded, offscreen and behind-camera points are false.
+   *  Up to 4,096 points per call, batched across callers without per-point GPU readback.
+   */
+  visible(points: readonly LngLatHeight[]): Promise<boolean[]>;
   /** Animation-frame cadence, including streaming; returns an unsubscribe function. */
   onFrame(callback: (stats: FrameStats) => void): () => void;
   /** Stop frames/requests and free the native viewer. An existing canvas context remains. */

@@ -17,6 +17,7 @@ const campus = campusDir ? {
   manifest:JSON.parse(await readFile(path.join(campusDir,'manifest.json'),'utf8')),
   pack:await readFile(path.join(campusDir,'twin.pack')),
 } : null;
+const scale = Number(process.env.TWIN_TEST_DPR || 1);
 const sleep = ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const mime = {'.js':'text/javascript','.mjs':'text/javascript','.wasm':'application/wasm'};
 const page=Buffer.from('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0;background:#ff00b2}canvas{position:fixed;inset:0;width:100%;height:100%}</style><canvas></canvas>');
@@ -43,7 +44,7 @@ const server = http.createServer(async(req,res)=>{
 server.listen(0,'127.0.0.1');
 await once(server,'listening');
 try {
-  for (const backend of ['WebGPU','WebGL2']) await probe(backend,`http://127.0.0.1:${server.address().port}/`);
+  for (const backend of process.env.TWIN_TEST_BACKENDS?.split(',') ?? ['WebGPU','WebGL2']) await probe(backend,`http://127.0.0.1:${server.address().port}/`);
 } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 
 async function probe(backend,url) {
@@ -52,7 +53,7 @@ async function probe(backend,url) {
     '--remote-debugging-address=127.0.0.1','--disable-extensions','--no-first-run','--disable-background-networking',
     '--no-sandbox','--window-size=920,650','about:blank'],{stdio:'ignore'});
   let websocket;
-  const exceptions=[];
+  const exceptions=[], performanceWarnings=[];
   try {
     let port;
     for (let i=0;i<130&&!port;i++) {
@@ -76,7 +77,12 @@ async function probe(backend,url) {
       if (m.method==='Runtime.exceptionThrown') exceptions.push(m.params.exceptionDetails.exception?.description);
       if (m.method==='Log.entryAdded'&&['warning','error'].includes(m.params.entry.level)
           && m.params.entry.source!=='network'
-          && !m.params.entry.text.includes('powerPreference option is currently ignored')) exceptions.push(m.params.entry.text);
+          && !m.params.entry.text.includes('powerPreference option is currently ignored')) {
+        const message=m.params.entry.text;
+        if (backend==='WebGL2' && message.includes('This discarded the shadow copy that was created to accelerate readback.')) {
+          performanceWarnings.push(message);
+        } else exceptions.push(message);
+      }
       if (m.method==='Runtime.consoleAPICalled' && ['warning','warn','error'].includes(m.params.type))
         exceptions.push(m.params.args.map(x=>x.value||x.description).join(' '));
     };
@@ -86,7 +92,7 @@ async function probe(backend,url) {
       return r.result.value;
     };
     await cdp('Page.enable');await cdp('Runtime.enable');await cdp('Log.enable');
-    await cdp('Emulation.setDeviceMetricsOverride',{width:820,height:540,deviceScaleFactor:1,mobile:false});
+    await cdp('Emulation.setDeviceMetricsOverride',{width:820,height:540,deviceScaleFactor:scale,mobile:false});
     if (backend==='WebGL2') await cdp('Page.addScriptToEvaluateOnNewDocument',{
       source:"Object.defineProperty(navigator,'gpu',{value:undefined})",
     });
@@ -132,28 +138,59 @@ async function probe(backend,url) {
         const decoded=await createImageBitmap(await(await fetch('data:image/png;base64,${img.data}')).blob());
         const c=new OffscreenCanvas(decoded.width,decoded.height),g=c.getContext('2d',{willReadFrequently:true});
         g.drawImage(decoded,0,0);
-        const sample=(x,y)=>Array.from(g.getImageData(Math.round(x),Math.round(y),1,1).data.slice(0,3));
+        const sx=c.width/document.documentElement.clientWidth, sy=c.height/document.documentElement.clientHeight;
+        const sample=(x,y)=>Array.from(g.getImageData(Math.round(x*sx),Math.round(y*sy),1,1).data.slice(0,3));
         const coordinates=Object.fromEntries(Object.entries(points).map(([id,q])=>[id,r.project(q)]));
         return {corner:sample(15,15), ...Object.fromEntries(Object.entries(coordinates).flatMap(([id,p])=>p&&
-          p.x>0&&p.x<c.width-1&&p.y>0&&p.y<c.height-1?[[id,sample(p.x,p.y)]]:[]))};
+          p.x>0&&p.x*sx<c.width-1&&p.y>0&&p.y*sy<c.height-1?[[id,sample(p.x,p.y)]]:[]))};
       })()`);
     };
     const baseline=await capture('day');
     assert.ok(baseline.roof.some(n=>n>25),JSON.stringify({baseline,exceptions}));
-    await evalJs("(async()=>{r.setAppearance('dark'); r.setRoomStates(new Map([['test/A-101','lit']]));await waitDraw()})()");
-    const dark=await capture('forced-dark');
-    assert.ok(dark.roof.reduce((a,b)=>a+b,0)<baseline.roof.reduce((a,b)=>a+b,0)-50);
-    await evalJs("(async()=>{r.setAppearance('light');r.setTime(new Date('2026-06-21T00:00:00+08:00'));await waitDraw()})()");
-    const forced=await capture('forced-light');
-    await evalJs("(async()=>{r.setAppearance('auto');await waitDraw()})()");
-    const auto=await capture('auto-night');
+    const visible=await evalJs(`(async()=>{
+      const inside=[...points.roof.slice(0,2),12];
+      const start=performance.now();
+      const p=[points.room,inside,points.roof,points.turf,[0,0,0]];
+      const queries=Array.from({length:3},()=>r.visible(Array.from({length:799},(_,i)=>p[i%p.length])));
+      const result=await Promise.race([Promise.all(queries),new Promise((_,reject)=>setTimeout(()=>reject(Error('async depth batch timed out')),8000))]);
+      return {result,ms:performance.now()-start};
+    })()`);
+    const expected=Array.from({length:799},(_,i)=>[true,false,true,true,false][i%5]);
+    for (const result of visible.result) assert.deepEqual(result,expected);
+    const revealed=await evalJs(`(async()=>{
+      r.setHidden(['test/A']);await waitDraw(2);
+      const visible=await r.visible([[...points.roof.slice(0,2),12]]);
+      r.setHidden([]);await waitDraw(2);
+      return visible[0];
+    })()`);
+    assert.equal(revealed,true,'the depth query must see through hidden buildings');
+    await evalJs("(async()=>{r.setGrade('dark');r.setRoomStates(new Map([['test/A-101','lit']]));await waitDraw()})()");
+    const dark=await capture('grade-dark-day');
     const sum=rgb=>rgb.reduce((a,b)=>a+b,0);
-    assert.ok(sum(forced.roof)>sum(auto.roof)+50);
-    assert.ok(sum(dark.room)>sum(dark.roof)+60);
-    await evalJs("(async()=>{r.setAppearance('light');r.setFade(1);await waitDraw()})()");
+    assert.ok(sum(dark.roof)<sum(baseline.roof)-50);
+    assert.ok(sum(dark.room)<sum(baseline.room)+10,'dark grade at noon must not switch on room lighting');
+    await evalJs("(async()=>{r.setGrade('normal');await waitDraw()})()");
+    const restored=await capture('grade-restored-day');
+    assert.deepEqual(restored.roof,baseline.roof);
+    await evalJs("(async()=>{r.setTime(new Date('2026-06-21T00:00:00+08:00'));await waitDraw()})()");
+    const auto=await capture('normal-night-lit');
+    await evalJs("(async()=>{r.setRoomStates(new Map());await waitDraw()})()");
+    const unlit=await capture('normal-night-unlit');
+    assert.ok(sum(auto.room)>sum(unlit.room)+100,'only the room state should switch on glazing');
+    if (process.env.TWIN_TEST_FOCUS === 'f3') {
+      await evalJs('r.dispose()');
+      assert.deepEqual(exceptions,[]);
+      await writeFile(path.join(out,backend+'.json'),JSON.stringify({
+        backend,version,devicePixelRatio:scale,baseline,dark,restored,auto,unlit,revealed,performanceWarnings,
+        visibility:{ms:visible.ms,count:visible.result[0].length,coalesced:visible.result.length},
+      },null,2));
+      console.log(backend,'room state, grade and time, hidden geometry, 3×799 point depth query');
+      return;
+    }
+    await evalJs("(async()=>{r.setTime(new Date('2026-06-21T12:00:00+08:00'));r.setFade(1);await waitDraw()})()");
     const faded=await capture('fade');
-    assert.notDeepEqual(faded.roof,forced.roof);
-    if (faded.turf&&forced.turf) assert.deepEqual(faded.turf,forced.turf);
+    assert.notDeepEqual(faded.roof,restored.roof);
+    if (faded.turf&&restored.turf) assert.deepEqual(faded.turf,restored.turf);
     await evalJs('(async()=>{r.setFade(0);await waitDraw()})()');
     const flatten=await evalJs(`(async()=>{
       const start=performance.now();let frames=0;
@@ -169,8 +206,8 @@ async function probe(backend,url) {
     assert.equal(flatten.before,flatten.after);
     const flat=await capture('flatten-014');
     assert.ok(flat.context && flat.contextFlat);
-    assert.ok(flat.context.reduce((n,v,i)=>n+Math.abs(v-forced.context[i]),0)>32,'tagged off-campus shell must flatten');
-    assert.deepEqual(flat.tree,forced.tree,'untagged foliage must not flatten');
+    assert.ok(flat.context.reduce((n,v,i)=>n+Math.abs(v-restored.context[i]),0)>32,'tagged off-campus shell must flatten');
+    assert.deepEqual(flat.tree,restored.tree,'untagged foliage must not flatten');
     await evalJs("(async()=>{r.setHidden(['test/A']);await waitDraw()})()");
     assert.notEqual(await evalJs("hit('flat')?.building"),'test/A');
     const hidden=await capture('hidden');
@@ -179,7 +216,7 @@ async function probe(backend,url) {
     await evalJs("(async()=>{r.setCamera({...view,pitch:82});await waitDraw()})()");
     const opaque=await capture('opaque-sky');
     assert.notDeepEqual(opaque.corner,[255,0,178]);
-    await evalJs("(async()=>{await start(true);r.setCamera({...view,pitch:82});r.setAppearance('light');await waitDraw()})()");
+    await evalJs("(async()=>{await start(true);r.setCamera({...view,pitch:82});r.setGrade('normal');await waitDraw()})()");
     const transparent=await capture('transparent-sky');
     assert.deepEqual(transparent.corner,[255,0,178],'sky should expose the caller background');
     assert.ok(transparent.roof && transparent.roof.join(',')!=='255,0,178','building must remain opaque');
@@ -195,8 +232,8 @@ async function probe(backend,url) {
     }
     await evalJs('r.dispose()');
     assert.deepEqual(exceptions,[]);
-    await writeFile(path.join(out,backend+'.json'),JSON.stringify({backend,version,flatten,baseline,dark,forced,auto,faded,flat,hidden,opaque,transparent},null,2));
-    console.log(backend,'room hit/reset, day/night, fade, nonzero base, transparent sky',flatten.frames,'frames');
+    await writeFile(path.join(out,backend+'.json'),JSON.stringify({backend,version,performanceWarnings,flatten,baseline,dark,restored,auto,unlit,visible: {ms:visible.ms,count:visible.result[0].length},faded,flat,hidden,opaque,transparent},null,2));
+    console.log(backend,'batched depth, room hit/reset, grade independent of time, fade, nonzero base, transparent sky',flatten.frames,'frames');
   } catch (error) {
     if (exceptions.length) console.error(exceptions.join('\n').slice(0,5000));
     throw error;

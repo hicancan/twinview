@@ -1,8 +1,9 @@
 //! wasm-bindgen boundary: transfer each NJTS section once, keep geometry in Rust.
 use crate::{
-    gpu::Renderer,
+    gpu::{Grade, Renderer},
     overlay::FloorMesh,
     scene::{sun, Camera, Scene},
+    visibility::{VisibilityQuery, SLOT_COUNT},
 };
 use wasm_bindgen::prelude::*;
 
@@ -27,7 +28,7 @@ pub struct Viewer {
     config: wgpu::SurfaceConfiguration,
     pending_floor: Option<Option<FloorMesh>>,
     pending_floor_view: Option<(f32, f32, Option<f32>)>,
-    appearance: u8,
+    visibility: [Option<VisibilityQuery>; SLOT_COUNT],
 }
 #[wasm_bindgen]
 impl Viewer {
@@ -71,7 +72,7 @@ impl Viewer {
             config: config.ok_or_else(|| err("no surface configuration"))?,
             pending_floor: None,
             pending_floor_view: None,
-            appearance: 0,
+            visibility: std::array::from_fn(|_| None),
         })
     }
     pub fn bind_canvas(&mut self, canvas: web_sys::HtmlCanvasElement) -> Result<(), JsValue> {
@@ -130,12 +131,31 @@ impl Viewer {
         self.renderer.reload(&self.scene);
         Ok(())
     }
-    pub fn set_appearance(&mut self, value: u8) -> Result<(), JsValue> {
-        if value > 2 {
-            return Err(err("appearance must be auto (0), light (1), or dark (2)"));
+    pub fn set_grade(&mut self, dark: bool) {
+        self.renderer.set_grade(if dark { Grade::Dark } else { Grade::Normal });
+    }
+    pub fn begin_visibility(&mut self, points: &[f32]) -> Result<u32, JsValue> {
+        let slot = self.visibility.iter_mut().position(|q| q.is_none())
+            .ok_or_else(|| err("both visibility readbacks are in flight"))?;
+        if points.len() % 3 != 0 {
+            return Err(err("visibility points must be campus XYZ triples"));
         }
-        self.appearance = value;
-        Ok(())
+        let points = bytemuck::try_cast_slice(points).map_err(err)?;
+        self.visibility[slot] = Some(self.renderer.query_visibility(points).map_err(err)?);
+        Ok(slot as u32)
+    }
+    pub fn poll_visibility(&mut self, id: u32) -> Result<Option<Vec<u8>>, JsValue> {
+        let slot = self.visibility.get_mut(id as usize)
+            .ok_or_else(|| err("invalid visibility ticket"))?;
+        let query = slot.as_mut().ok_or_else(|| err("visibility ticket already read"))?;
+        self.renderer.device.poll(wgpu::Maintain::Poll);
+        match query.try_take() {
+            Ok(None) => Ok(None),
+            result => {
+                *slot = None;
+                result.map(|values| values.map(|v| v.into_iter().map(u8::from).collect())).map_err(err)
+            }
+        }
     }
     pub fn set_building_view(&mut self, flatten: f32, fade: f32) -> Result<(), JsValue> {
         self.renderer.set_building_view(flatten, fade).map_err(err)
@@ -203,17 +223,13 @@ impl Viewer {
         }
         let frame = self.surface.get_current_texture().map_err(err)?;
         let view = frame.texture.create_view(&Default::default());
+        let solar = sun(iso).map_err(err)?;
         if let Some(floor) = self.pending_floor.take() {
             self.renderer.install_floor(&self.scene, floor);
         }
         if let Some((lift, lid, base)) = self.pending_floor_view.take() {
             self.renderer.set_floor_view(lift, lid, base).map_err(err)?;
         }
-        let solar = match self.appearance {
-            1 => glam::Vec3::new(-0.36, -0.32, 0.87).normalize(),
-            2 => glam::Vec3::new(-0.04, 0.52, -0.85).normalize(),
-            _ => sun(iso).map_err(err)?,
-        };
         let draws = self.renderer.draw(&view, &c, solar, t);
         frame.present();
         Ok(draws)

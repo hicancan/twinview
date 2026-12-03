@@ -5,9 +5,11 @@ async function roomHost(canvas: HTMLCanvasElement, excluded: readonly EntityId[]
   r.setHidden(excluded);
   r.setFlatten(.14);
   r.setFade(1);
-  r.setAppearance('dark');
-  // @ts-expect-error auto/light/dark are the only supported appearances
-  r.setAppearance('dusk');
+  r.setGrade('dark');
+  const visible: boolean[] = await r.visible([[118.93, 32.11, -16.5]] as const);
+  void visible;
+  // @ts-expect-error normal and dark are the only supported grades
+  r.setGrade('dusk');
   r.dispose();
 }
 void roomHost;

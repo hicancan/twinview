@@ -1,14 +1,16 @@
 //! The native, WebGPU, and WebGL 2 paths share the same draw graph and WGSL.
 use crate::{
     look::{Crown, GeometryBudget, WaterPlane, CROWN_CARDS},
+    night::NightGround,
     overlay::{FloorInput, FloorMesh, PickedEntity, RouteGeometry, RouteInput},
     overlay_gpu::OverlayGpu,
     scene::*,
+    visibility::{PresentedDepth, Visibility, VisibilityQuery, MAX_VISIBILITY_POINTS},
 };
 use anyhow::{Context, Result};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::{Mutex, OnceLock}};
 use wgpu::{self as w, util::DeviceExt};
 const RG: w::TextureFormat = w::TextureFormat::Rgba8Unorm;
 const SHADOW_SIZE: u32 = 2048;
@@ -34,6 +36,7 @@ struct Frame {
     shadow_texel_m: [f32; 4],
     water: [f32; 4],
     presentation: [f32; 4],
+    lamp_mapping: [f32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -49,6 +52,13 @@ struct Mat {
     size: [f32; 4],
     extra: [f32; 4],
 }
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Grade {
+    #[default]
+    Normal,
+    Dark,
+}
+
 pub struct Renderer {
     pub device: w::Device,
     pub queue: w::Queue,
@@ -81,6 +91,11 @@ pub struct Renderer {
     mirror_sampler: w::Sampler,
     width: u32,
     height: u32,
+    last_depth: Mutex<Option<PresentedDepth>>,
+    visibility: OnceLock<Visibility>,
+    night_lamps: Option<Batch>,
+    lamp_mapping: [f32; 4],
+    lamp_count: usize,
 }
 fn texture(
     d: &w::Device,
@@ -457,6 +472,8 @@ impl Renderer {
                     fr,
                     w::BindingType::Sampler(w::SamplerBindingType::Comparison),
                 ),
+                (fr, tex(w::TextureSampleType::Float { filterable: true })),
+                (fr, w::BindingType::Sampler(w::SamplerBindingType::Filtering)),
             ],
         );
         let sl = layout(&d, &[(vx, uni)]);
@@ -480,6 +497,29 @@ impl Renderer {
         let sh_group = [0, 1].map(|i| group(&d, &sl, &[lights[i].as_entire_binding()]));
         let tv = w::BindingResource::TextureView;
         let sp = w::BindingResource::Sampler;
+        let eager = Batch::new(&d, scene.bake_section(None));
+        let lamp_ground = NightGround::build(&eager.geometry, &scene.manifest);
+        let lamp_field = d.create_texture(&w::TextureDescriptor {
+            label: Some("road lamp illumination field"),
+            size: w::Extent3d { width: lamp_ground.width, height: lamp_ground.height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: w::TextureDimension::D2,
+            format: w::TextureFormat::R8Unorm,
+            usage: w::TextureUsages::TEXTURE_BINDING | w::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        q.write_texture(lamp_field.as_image_copy(), &lamp_ground.field, w::ImageDataLayout {
+            offset: 0,
+            bytes_per_row: Some(lamp_ground.width),
+            rows_per_image: Some(lamp_ground.height),
+        }, lamp_field.size());
+        let lamp_field = lamp_field.create_view(&Default::default());
+        let lamp_sampler = d.create_sampler(&w::SamplerDescriptor {
+            mag_filter: w::FilterMode::Linear,
+            min_filter: w::FilterMode::Linear,
+            ..Default::default()
+        });
         let surf_group = group(
             &d,
             &sf,
@@ -489,11 +529,13 @@ impl Renderer {
                 tv(&shadows[0]),
                 tv(&shadows[1]),
                 sp(&comp),
+                tv(&lamp_field),
+                sp(&lamp_sampler),
             ],
         );
         let hdr = texture(&d, "linear compressed radiance", width, height, RG, true);
         let nd = texture(&d, "normal and depth", width, height, RG, true);
-        let depth = texture(&d, "depth", width, height, DEP, false);
+        let depth = texture(&d, "depth", width, height, DEP, true);
         let point = d.create_sampler(&Default::default());
         let mirror = MirrorTargets::new(&d, width, height);
         let mirror_sampler = d.create_sampler(&w::SamplerDescriptor {
@@ -518,6 +560,7 @@ impl Renderer {
             "surface and reflected materials",
             concat!(
                 include_str!("frame.wgsl"),
+                include_str!("night.wgsl"),
                 include_str!("atmosphere.wgsl"),
                 include_str!("crown.wgsl"),
                 include_str!("building_view.wgsl"),
@@ -538,6 +581,7 @@ impl Renderer {
             "tone and aerial perspective",
             concat!(
                 include_str!("frame.wgsl"),
+                include_str!("night.wgsl"),
                 include_str!("atmosphere.wgsl"),
                 include_str!("post.wgsl")
             ),
@@ -612,7 +656,7 @@ impl Renderer {
             ("vs", Some("fs")),
         );
         let overlays = OverlayGpu::new(&d, format, DEP);
-        let eager = Batch::new(&d, scene.bake_section(None));
+        let night_lamps = (lamp_ground.count != 0).then(|| Batch::new(&d, lamp_ground.mesh));
         let detail = scene
             .loaded()
             .map(|id| (id, Batch::new(&d, scene.bake_view(Some(id), true))))
@@ -650,6 +694,11 @@ impl Renderer {
                 mirror_sampler,
                 width,
                 height,
+                last_depth: Mutex::new(None),
+                visibility: OnceLock::new(),
+                night_lamps,
+                lamp_mapping: lamp_ground.mapping,
+                lamp_count: lamp_ground.count,
             },
             config,
         ))
@@ -853,16 +902,27 @@ impl Renderer {
         }
         count
     }
+    fn draw_lamps<'a>(&'a self, pass: &mut w::RenderPass<'a>, pipe: &'a w::RenderPipeline,
+                           matrix: Mat4, solar_height: f32) -> u32 {
+        // Inferred emitters are presentation-only; leave daytime imagery unchanged.
+        if solar_height >= 0.022 { return 0; }
+        let Some(lamps) = &self.night_lamps else { return 0; };
+        if !lamps.visible(matrix, 1.) { return 0; }
+        pass.set_pipeline(pipe);
+        lamps.draw(pass);
+        1
+    }
     pub fn resize(&mut self, width: u32, height: u32) {
         if self.width == width && self.height == height {
             return;
         }
         self.width = width;
         self.height = height;
+        *self.last_depth.get_mut().unwrap() = None;
         let d = &self.device;
         self.hdr = texture(d, "radiance", width, height, RG, true);
         self.nd = texture(d, "normal depth", width, height, RG, true);
-        self.depth = texture(d, "depth", width, height, DEP, false);
+        self.depth = texture(d, "depth", width, height, DEP, true);
         self.mirror = MirrorTargets::new(d, width, height);
         self.post_group = group(
             d,
@@ -877,7 +937,27 @@ impl Renderer {
             ],
         );
     }
+    /// Set post-processing style without changing physical scene lighting.
+    pub fn set_grade(&mut self, grade: Grade) {
+        self.presentation[3] = f32::from(grade == Grade::Dark);
+    }
+    pub fn night_lamp_count(&self) -> usize {
+        self.lamp_count
+    }
+    /// World XYZ in campus metres, against the most recently submitted scene.
+    /// Query results follow input order. At most two batches can be in flight.
+    pub fn query_visibility(&self, points: &[[f32; 3]]) -> Result<VisibilityQuery> {
+        anyhow::ensure!(points.len() <= MAX_VISIBILITY_POINTS, "visibility batch exceeds {MAX_VISIBILITY_POINTS} points");
+        let frame = self.last_depth.lock().unwrap();
+        match (*frame, points.is_empty()) {
+            (Some(shot), false) => self.visibility.get_or_init(|| Visibility::new(&self.device))
+                .submit(&self.device, &self.queue, &self.depth, shot, points),
+            _ => Ok(VisibilityQuery::absent(points.len())),
+        }
+    }
     pub fn draw(&self, target: &w::TextureView, cam: &Camera, sun: Vec3, anim: f32) -> u32 {
+        // Queue ordering keeps the sampled texture and camera snapshot paired.
+        let mut last_depth = self.last_depth.lock().unwrap();
         let vp = cam.vp();
         let eye: Vec3 = cam.position.into();
         let dir = Quat::from_array(cam.quaternion).normalize() * Vec3::NEG_Z;
@@ -936,6 +1016,7 @@ impl Renderer {
                 shadow_texel_m: [shadow[0].1, shadow[1].1, 0., 0.],
                 water: lake.map_or([0.; 4], |p| [p.level, 1., 0., 0.]),
                 presentation: self.presentation,
+                lamp_mapping: self.lamp_mapping,
                 screen: [
                     self.width as f32,
                     self.height as f32,
@@ -993,6 +1074,9 @@ impl Renderer {
             });
             pass.set_bind_group(0, &self.surf_group, &[]);
             draws += self.draw_pass(&mut pass, &self.reflect, reflected_vp, p.level + 0.019);
+            if self.night_lamps.as_ref().and_then(|b| b.geometry.bounds).is_some_and(|(_,hi)| hi.z>=p.level+0.019) {
+                draws += self.draw_lamps(&mut pass, &self.reflect.mesh, reflected_vp, sun.z);
+            }
         }
         // WebGL 2 forbids drawBuffers([COLOR_ATTACHMENT1]) without a NONE slot 0.
         // Clear the second MRT as attachment 0, then load it in the geometry pass.
@@ -1033,6 +1117,7 @@ impl Renderer {
             });
             p.set_bind_group(0, &self.surf_group, &[]);
             draws += self.draw_pass(&mut p, &self.shade, vp, f32::NEG_INFINITY);
+            draws += self.draw_lamps(&mut p, &self.shade.mesh, vp, sun.z);
         }
         {
             let mut p = e.begin_render_pass(&w::RenderPassDescriptor {
@@ -1069,6 +1154,7 @@ impl Renderer {
             draws += self.overlays.draw(&mut pass);
         }
         self.queue.submit(Some(e.finish()));
+        *last_depth = Some(PresentedDepth { vp, eye });
         draws
     }
 }
