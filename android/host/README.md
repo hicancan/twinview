@@ -27,3 +27,23 @@ not consumed by attach must be released by the caller. Once attach consumes
 a token, even an attach error releases its reference. An acquire error returns
 zero and does not allocate a token. Where available, treat present timing as
 submission timing rather than scan-out timing.
+
+## Interactive host contract
+
+Open with a WGS84 camera pose: `center: [lng, lat]`, `zoom`, `bearing`,
+`pitch` and optional pixel padding. Send the four required values even if
+they equal the caller's defaults. Attach with the physical surface dimensions
+and the display density. Camera input, fit padding, projection output and
+picking use logical Android pixels. The host converts them to renderer pixels.
+
+Submit all pointer samples for a touch batch and use one monotonic source for
+`inputEvents` and `drawFrame`. Keep drawing while the returned frame reports
+movement or more visible detail. The frame returns its actual pose and the
+input recognizer's click position, rather than a guessed tap from an obsolete
+camera. Building and room picks use the scene that was presented.
+
+Routes and cut floors accept the shared overlay JSON; floor animation uses
+the parameter-only floor view call. The application supplies room identities
+and physical sun altitude/azimuth without owning the renderer's camera or
+material model. Opening and reattaching do not require a second pack or map
+engine.
