@@ -1,6 +1,9 @@
 //! Intersection with the eager terrain and water geometry, independent of detail LOD.
 use glam::DVec3;
 
+mod walk;
+pub(crate) use walk::StepEdge;
+
 #[derive(Clone, Copy)]
 struct Bounds {
     min: DVec3,
@@ -37,12 +40,14 @@ impl Bounds {
 struct Triangle {
     vertices: [[f32; 3]; 3],
     bounds: Bounds,
+    support_group: u32,
 }
 impl Triangle {
-    fn new(vertices: [[f32; 3]; 3]) -> Option<Self> {
+    fn new(vertices: [[f32; 3]; 3], support_group: u32) -> Option<Self> {
         let [a, b, c] = vertices.map(|p| DVec3::from_array(p.map(f64::from)));
         ((b - a).cross(c - a).length_squared() > 1e-18).then(|| Self {
             vertices,
+            support_group,
             bounds: Bounds {
                 min: a.min(b).min(c),
                 max: a.max(b).max(c),
@@ -89,7 +94,16 @@ pub struct Terrain {
 
 impl Terrain {
     pub fn from_triangles(source: impl IntoIterator<Item = [[f32; 3]; 3]>) -> Self {
-        let mut triangles: Vec<_> = source.into_iter().filter_map(Triangle::new).collect();
+        Self::from_walk_source(source.into_iter().map(|pts| (pts, 1)))
+    }
+
+    /// Streamed decks can support steady motion but do not establish a new
+    /// step onto another support layer just by overlapping its projection.
+    pub(crate) fn from_walk_source(source: impl IntoIterator<Item = ([[f32; 3]; 3], u32)>) -> Self {
+        let mut triangles: Vec<_> = source
+            .into_iter()
+            .filter_map(|(pts, group)| Triangle::new(pts, group))
+            .collect();
         let mut nodes = Vec::new();
         fn build(nodes: &mut Vec<Node>, ts: &mut [Triangle], start: usize) -> usize {
             let bounds = ts.iter().map(|t| t.bounds).reduce(Bounds::merge).unwrap();
@@ -124,6 +138,14 @@ impl Terrain {
         &self,
         [left, bottom, right, top]: [f64; 4],
     ) -> impl Iterator<Item = [[f64; 3]; 3]> + '_ {
+        self.faces_in([left, bottom, right, top])
+            .map(|t| t.vertices.map(|v| v.map(f64::from)))
+    }
+
+    fn faces_in(
+        &self,
+        [left, bottom, right, top]: [f64; 4],
+    ) -> impl Iterator<Item = &Triangle> + '_ {
         let overlaps = move |b: Bounds| {
             b.min.x <= right && b.max.x >= left && b.min.y <= top && b.max.y >= bottom
         };
@@ -133,7 +155,7 @@ impl Terrain {
             if let Some(i) = leaf.next() {
                 let t = &self.triangles[i];
                 if overlaps(t.bounds) {
-                    return Some(t.vertices.map(|v| v.map(f64::from)));
+                    return Some(t);
                 }
                 continue;
             }

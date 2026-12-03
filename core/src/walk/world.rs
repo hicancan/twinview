@@ -1,7 +1,11 @@
 //! Walking support from caller-authored footprints and validated route loci.
 use super::geometry::{Polygon, Region};
 use super::WalkPolygon;
-use crate::{camera::CameraModel, scene::Scene, terrain::Terrain};
+use crate::{
+    camera::CameraModel,
+    scene::Scene,
+    terrain::{StepEdge, Terrain},
+};
 use anyhow::{ensure, Result};
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
@@ -78,6 +82,7 @@ pub struct WalkSite {
     pub walls: Vec<WalkPolygon>,
     pub floors: Vec<WalkFloor>,
     pub connectors: Vec<WalkConnection>,
+    /// Optional author annotations; never grant an exception to measured support.
     pub steps: Vec<[[f64; 2]; 2]>,
     pub doors: Vec<RoomDoor>,
 }
@@ -138,7 +143,6 @@ pub struct WalkWorld {
     by_key: BTreeMap<FloorKey, usize>,
     pub(crate) connectors: Vec<Connector>,
     doors: Vec<RoomDoor>,
-    steps: Vec<[DVec2; 2]>,
     unavailable: usize,
     site_surface: Option<SiteSurface>,
 }
@@ -157,11 +161,6 @@ impl WalkWorld {
             by_key: BTreeMap::new(),
             connectors: Vec::new(),
             doors: Vec::new(),
-            steps: site
-                .steps
-                .into_iter()
-                .map(|s| s.map(DVec2::from_array))
-                .collect(),
             unavailable: 0,
             site_surface: None,
         };
@@ -352,14 +351,6 @@ impl WalkWorld {
         Some(z)
     }
 
-    fn step_zone(&self, xy: DVec2) -> bool {
-        self.steps.iter().any(|[a, b]| {
-            let q = *b - *a;
-            let t = ((xy - *a).dot(q) / q.length_squared().max(1e-10)).clamp(0., 1.);
-            xy.distance_squared(*a + q * t) <= 0.8 * 0.8
-        })
-    }
-
     // Validate the line of the published contact towards the chosen stance
     // without pretending the contact itself has room for a body. A physical
     // candidate and its subsequent join still use the ordinary full radius.
@@ -367,6 +358,7 @@ impl WalkWorld {
         &self,
         from: Foot,
         origin: DVec2,
+        radius: f64,
         max_slope: f64,
         step_m: f64,
     ) -> bool {
@@ -389,7 +381,7 @@ impl WalkWorld {
             let Some(z) = self.support(from.layer, point, 0., Some(previous.z)) else {
                 return false;
             };
-            if !self.permitted_rise(previous, point, z, max_slope, step_m) {
+            if !self.represented_leg(previous, point, z, radius, max_slope, step_m) {
                 return false;
             }
             previous = point.extend(z);
@@ -397,17 +389,52 @@ impl WalkWorld {
         true
     }
 
-    fn permitted_rise(
+    fn represented_leg(
         &self,
         from: DVec3,
         to: DVec2,
         z: f64,
+        radius: f64,
         max_slope: f64,
         step_m: f64,
     ) -> bool {
-        let rise = (z - from.z).abs();
-        let limit = max_slope * to.distance(from.truncate()) + 0.0018;
-        rise <= limit || (rise <= step_m && self.step_zone(to))
+        let Some(trace) = self
+            .dry
+            .walk_trace(from.truncate(), to, from.z, max_slope, step_m)
+        else {
+            return false;
+        };
+        (trace.start_z - from.z).abs() <= 0.000025
+            && (trace.end_z - z).abs() <= 0.000025
+            && match trace.step {
+                Some(edge) => self.clear_landing(edge, from.z, radius, max_slope, step_m),
+                None => (z - from.z).abs() <= max_slope * to.distance(from.truncate()) + 0.0018,
+            }
+    }
+
+    fn clear_landing(
+        &self,
+        edge: StepEdge,
+        near_z: f64,
+        radius: f64,
+        max_slope: f64,
+        step_m: f64,
+    ) -> bool {
+        let depth = 0.22_f64.max(radius * 0.93);
+        let [before, after] = [
+            edge.point - edge.forward * depth,
+            edge.point + edge.forward * depth,
+        ];
+        self.support(0, before, radius, Some(near_z)).is_some()
+            && self.support(0, after, radius, Some(near_z)).is_some()
+            && self
+                .exterior
+                .clamp_contact(before, after - before, radius)
+                .distance(after)
+                <= 0.00001
+            && self
+                .dry
+                .tread_strip(edge, depth, radius, near_z, max_slope, step_m)
     }
 
     /// One small movement substep. The centre cannot tunnel through a wall
@@ -427,11 +454,12 @@ impl WalkWorld {
         }
         let sample = |p: DVec2| {
             let z = self.support(from.layer, p, radius, Some(from.position.z))?;
-            (from.layer != 0 || self.permitted_rise(from.position, p, z, max_slope, step_m))
-                .then_some(Foot {
-                    layer: from.layer,
-                    position: p.extend(z),
-                })
+            (from.layer != 0
+                || self.represented_leg(from.position, p, z, radius, max_slope, step_m))
+            .then_some(Foot {
+                layer: from.layer,
+                position: p.extend(z),
+            })
         };
         if let Some(next) = sample(end) {
             return next;

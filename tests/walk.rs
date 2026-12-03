@@ -221,7 +221,7 @@ fn swept_body_slides_diagonal_walls_and_refuses_water_or_an_unloaded_deck() {
 }
 
 #[test]
-fn represented_ramp_and_registered_step_climb_on_the_same_world_surface() {
+fn represented_ramp_and_geometry_verified_step_use_the_same_world_surface() {
     let terrain = flat();
     let slope_terrain = || {
         Terrain::from_triangles(
@@ -255,7 +255,8 @@ fn represented_ramp_and_registered_step_climb_on_the_same_world_surface() {
     for _ in 0..180 {
         end = h.frame(&unregistered, go, 1. / 60.).foot_m.unwrap();
     }
-    assert!(end[0] > 3.8 && end[0] < 4.0 && end[2] < 1.05, "{end:?}");
+    // A geometric curb does not depend on a marker or a path segment label.
+    assert!(end[0] > 5.0 && (end[2] - 1.18).abs() < 0.0001, "{end:?}");
 }
 
 fn storeys(kind: PassageKind) -> WalkWorld {

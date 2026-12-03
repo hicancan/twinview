@@ -27,6 +27,7 @@ const PATH_NEAR: f64 = 0.06;
 const LINK_TOLERANCE: f64 = 0.12;
 const MAX_FRAME_S: f64 = 0.20;
 const MAX_TAP_M: f64 = 100.;
+const HUMAN_STEP_LIMIT_M: f64 = 0.18;
 const VIGNETTE_MAX: f64 = 0.10;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -58,7 +59,7 @@ impl Default for WalkSettings {
             braking_m_s2: 8.,
             look_time_s: 0.085,
             maximum_grade: 0.78,
-            maximum_step_m: 0.22,
+            maximum_step_m: HUMAN_STEP_LIMIT_M,
             lift_speed_m_s: 1.5,
         }
     }
@@ -76,7 +77,7 @@ impl WalkSettings {
                 && (1. ..=20.).contains(&self.braking_m_s2)
                 && (0.02..=0.30).contains(&self.look_time_s)
                 && (0.25..=1.25).contains(&self.maximum_grade)
-                && (0.05..=0.30).contains(&self.maximum_step_m)
+                && (0.05..=HUMAN_STEP_LIMIT_M).contains(&self.maximum_step_m)
                 && (0.5..=3.).contains(&self.lift_speed_m_s),
             "invalid walking tuning"
         );

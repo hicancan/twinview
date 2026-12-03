@@ -955,12 +955,15 @@ impl Scene {
     /// Route-only support faces, including loaded bridge decks without
     /// changing the eager camera terrain, height datum or pack contract.
     pub(crate) fn overlay_walk_surface(&self, b: [f64; 4], tiles: &[usize]) -> Terrain {
-        Terrain::from_triangles(std::iter::once((&self.eager, true))
+        Terrain::from_walk_source(std::iter::once((&self.eager, true))
             .chain(tiles.iter().filter_map(|i| self.sections.get(i).map(|s| (s, false))))
-            .flat_map(|(section, eager)| section.instances.iter().filter_map(move |i| {
-                self.route_mesh(section, i, eager).map(|mesh| (i,mesh))
+            .flat_map(|(section, eager)| section.instances.iter().enumerate().filter_map(move |(id, i)| {
+                // Only faces of the same eager instance can sew a backed
+                // submillimetre split in one continuous compiled tread.
+                let support_group = if eager { 1 + id as u32 } else { 0 };
+                self.route_mesh(section, i, eager).map(|mesh| (i,mesh,support_group))
             }))
-            .flat_map(|(i,mesh)| mesh.idx.chunks_exact(3).filter_map(move |t| {
+            .flat_map(|(i,mesh,support_group)| mesh.idx.chunks_exact(3).filter_map(move |t| {
                 let [a,b0,c] = [t[0],t[1],t[2]]
                     .map(|n| i.q * Vec3::from_array(mesh.verts[n as usize].position) + i.pos);
                 let min = a.min(b0).min(c);
@@ -970,7 +973,7 @@ impl Scene {
                     || (b0-a).cross(c-a).z.abs() < 1e-8 {
                     return None;
                 }
-                Some([a.to_array(),b0.to_array(),c.to_array()])
+                Some(([a.to_array(),b0.to_array(),c.to_array()], support_group))
             })))
     }
 

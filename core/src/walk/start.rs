@@ -187,6 +187,7 @@ impl WalkController {
             world.shares_origin_side(
                 f,
                 first.local,
+                radius,
                 self.settings.maximum_grade,
                 self.settings.maximum_step_m,
             )
