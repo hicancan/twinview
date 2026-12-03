@@ -49,7 +49,8 @@ def build_so(abi, target, llvm, tmp, target_dir, profile):
     env[platform + "_LINKER"] = str(exe(llvm / "clang"))
     # Rust invokes clang directly, avoiding Android's Windows cmd shim.
     env[platform + "_RUSTFLAGS"] = f"-C link-arg=--target={target}{MIN_API}"
-    run("cargo", "build", "--profile", profile, "--locked", "--target", target, "--lib", cwd=ROOT, env=env)
+    run("cargo", "build", "--profile", profile, "--locked", "--target", target, "--lib",
+        "--features", "android-native-preview", cwd=ROOT, env=env)
     so = tmp / abi / "libtwinview_native.so"
     so.parent.mkdir()
     shutil.copy2(target_dir / target / profile / "libtwinview.so", so)

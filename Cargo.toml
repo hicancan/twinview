@@ -10,6 +10,7 @@ crate-type = ["rlib", "cdylib"]
 [features]
 default = ["webgl-fallback"]
 webgl-fallback = ["wgpu/webgl"]
+android-native-preview = []
 
 [dependencies]
 wgpu = {version="=0.20.1",default-features=false,features=["wgsl"]}

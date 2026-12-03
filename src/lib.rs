@@ -1,4 +1,4 @@
-#[cfg(target_os = "android")]
+#[cfg(all(target_os = "android", feature = "android-native-preview"))]
 mod android;
 #[cfg(target_arch = "wasm32")]
 mod browser;

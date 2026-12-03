@@ -17,7 +17,9 @@ python android/host/build.py --out /path/to/studev/android/kernels/twin
 
 The build writes generated Kotlin and the two shipped
 `libtwinview_native.so` libraries, verifies the binding's load name and
-checks ELF segment alignment. Do not store those outputs in source control.
+checks ELF segment alignment. It also refuses exports or fixture markers
+from the separate NativeActivity preview. Do not store those outputs in
+source control.
 
 The app calls the JNI bridge only to retain the Surface and get a one-use
 window token. The Kotlin bindings cover open, attach, resize, draw, and

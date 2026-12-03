@@ -34,6 +34,11 @@ def verify(readelf, library):
                    "uniffi_twinview_native_fn_constructor_twinrenderer_open_asset"):
         if symbol not in found:
             raise SystemExit(f"{library}: missing entry point {symbol}")
+    if any(symbol in found for symbol in ("ANativeActivity_onCreate", "android_main")):
+        raise SystemExit(f"{library}: standalone NativeActivity leaked into the host")
+    body = library.read_bytes()
+    if any(marker in body for marker in (b"data/night.json", b"APK lacks room control")):
+        raise SystemExit(f"{library}: standalone preview data leaked into the host")
 
 
 def main():
