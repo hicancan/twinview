@@ -5,7 +5,12 @@ edition = "2021"
 publish = false
 
 [lib]
+path = "core/src/lib.rs"
 crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "render"
+path = "core/src/bin/render.rs"
 
 [features]
 default = ["webgl-fallback"]

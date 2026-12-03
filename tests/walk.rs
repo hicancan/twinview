@@ -555,12 +555,12 @@ fn compiled_artifacts_keep_outdoor_water_and_unsupported_interior_out_of_walkabl
 fn no_device_shader_validation_for_walking_comfort_and_route_cap() {
     for shader in [
         concat!(
-            include_str!("../src/frame.wgsl"),
-            include_str!("../src/night.wgsl"),
-            include_str!("../src/atmosphere.wgsl"),
-            include_str!("../src/post.wgsl")
+            include_str!("../core/src/frame.wgsl"),
+            include_str!("../core/src/night.wgsl"),
+            include_str!("../core/src/atmosphere.wgsl"),
+            include_str!("../core/src/post.wgsl")
         ),
-        include_str!("../src/overlay.wgsl"),
+        include_str!("../core/src/overlay.wgsl"),
     ] {
         let module = wgpu::naga::front::wgsl::parse_str(shader)
             .unwrap_or_else(|error| panic!("{}", error.emit_to_string(shader)));

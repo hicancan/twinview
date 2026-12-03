@@ -835,7 +835,7 @@ mod tests {
     #[test]
     fn projected_metres_match_the_browser_and_a_real_floor_keeps_both_voids() {
         let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/fixtures/teaching4-overlay.json")).unwrap();
+            serde_json::from_str(include_str!("../../tests/fixtures/teaching4-overlay.json")).unwrap();
         let floor: FloorInput = serde_json::from_value(fixture["floor"].clone()).unwrap();
         let origin = [681900., 3554700.];
         let [x, y] = xy([118.93, 32.11], origin).unwrap().to_array();
@@ -935,7 +935,7 @@ mod tests {
         let eager = manifest.eager.read(&mut pack).unwrap();
         let mut scene = Scene::from_manifest(manifest, &eager).unwrap();
         let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/fixtures/teaching4-overlay.json")).unwrap();
+            serde_json::from_str(include_str!("../../tests/fixtures/teaching4-overlay.json")).unwrap();
         let bridge: Vec<LngLat> = serde_json::from_value(fixture["bridge"].clone()).unwrap();
         let point = xy(bridge[3], scene.overlay_origin().unwrap()).unwrap().to_array();
         let p = DVec2::from_array(point);

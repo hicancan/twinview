@@ -101,9 +101,9 @@ struct Pose {
 impl Pose {
     fn preset(gate: bool) -> Result<Self> {
         let cam: Camera = serde_json::from_str(if gate {
-            include_str!("../benchmarks/round2/gate.json")
+            include_str!("../../benchmarks/round2/gate.json")
         } else {
-            include_str!("../benchmarks/round2/teaching.json")
+            include_str!("../../benchmarks/round2/teaching.json")
         })?;
         cam.check()?;
         let eye = Vec3::from_array(cam.position);
