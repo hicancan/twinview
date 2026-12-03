@@ -1,5 +1,6 @@
 //! Shared continuous-height walking camera and authored route execution.
 mod geometry;
+mod release;
 mod world;
 
 pub use geometry::WalkPolygon;

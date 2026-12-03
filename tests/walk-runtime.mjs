@@ -11,9 +11,9 @@ test('opt-in walking draws one camera and consumes each H2 transform once',()=>{
     map_camera:()=>JSON.stringify(physical(36.87)),
     frame:json=>draws.push(JSON.parse(json)),
     needed:()=>[],
-    configure_walk:(entity,indoor,graph,opt)=>{
-      assert.deepEqual(JSON.parse(entity),[]);
-      assert.deepEqual(JSON.parse(indoor),{});
+    configure_walk:(entity,model,graph,opt)=>{
+      assert.deepEqual(JSON.parse(entity),[{id:'example',kind:'campus'}]);
+      assert.deepEqual(JSON.parse(model),{campus:'example',buildings:[],floors:{}});
       assert.equal(JSON.parse(graph).format,'wayfind-graph/2');
       assert.equal(JSON.parse(opt).start.position[0],initial[0]);
       world=true;return '{"floors":1,"usablePassages":2,"heldPassages":0}';
@@ -56,9 +56,11 @@ test('opt-in walking draws one camera and consumes each H2 transform once',()=>{
   runtime.initial();runtime.start(0);
   assert.equal(draws[0].fov_v_deg,36.87);
   assert.throws(()=>api.walkTo(initial),/No authored walking world/);
-  assert.deepEqual(api.setWalkWorld({entities:[],indoor:{},network:{format:'wayfind-graph/2'},start:{position:initial}}),
+  assert.deepEqual(api.setWalkWorld({entities:[{id:'example',kind:'campus'}],model:'{"campus":"example","buildings":[],"floors":{}}',network:{format:'wayfind-graph/2'},start:{position:initial}}),
     {floors:1,usablePassages:2,heldPassages:0});
   assert.equal(api.getWalkState(),null);
+  assert.throws(()=>api.setWalkWorld({entities:[],indoor:{},network:{}}),/model.json, not indoor/);
+  assert.throws(()=>api.setWalkWorld({entities:[],network:{}}),/expected model.json JSON/);
   const off=api.onWalk(value=>state.push(value));
   api.walkTo(initial);
   api.follow([initial,[initial[0]+.0001,initial[1]]]);
@@ -72,6 +74,8 @@ test('opt-in walking draws one camera and consumes each H2 transform once',()=>{
   scheduled(now+=16);
   assert.equal(draws.at(-1).fov_v_deg,36.87);
   assert.equal(api.getWalkState(),null);
+  assert.throws(()=>api.setWalkWorld({entities:[],indoor:{},network:{}}),/model.json, not indoor/);
+  assert.throws(()=>api.setWalkWorld({entities:[],network:{}}),/expected model.json JSON/);
   assert.deepEqual(accepted.map(a=>a[0]),['walkTo','follow','stop']);
   api.dispose();
 });

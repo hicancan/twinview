@@ -10,7 +10,7 @@ const [chrome,sdk,twin,space,out,...requested] = process.argv.slice(2);
 if (!out) throw Error('Usage: node tests/walk-browser.mjs CHROME SDK TWIN SPACE OUT [WebGL2 WebGPU]');
 const backends=requested.length ? requested : ['WebGL2'];
 const root=path.resolve(sdk);
-const names=['manifest.json','twin.pack','entities.json','indoor.json','network.json'];
+const names=['manifest.json','twin.pack','entities.json','model.json','network.json'];
 const assets=Object.fromEntries(await Promise.all(names.map(async (f,i)=>[f,await readFile(path.join(i<2?twin:space,f))])));
 const graph=JSON.parse(assets['network.json']);
 assert.equal(graph.format,'wayfind-graph/2');
@@ -92,9 +92,9 @@ try {
       await cdp('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/'});
       await until(()=>evaluate("document.querySelector('canvas')!==null"));
       const receipt=await evaluate(`(async()=>{
-        const [{attach},cs,entities,indoor,network]=await Promise.all([
+        const [{attach},cs,entities,model,network]=await Promise.all([
           import('/twinview.js'),fetch('/route-candidates.json').then(r=>r.json()),
-          fetch('/entities.json').then(r=>r.json()),fetch('/indoor.json').then(r=>r.json()),
+          fetch('/entities.json').then(r=>r.json()),fetch('/model.json').then(r=>r.json()),
           fetch('/network.json').then(r=>r.json()),
         ]);
         const tick=()=>new Promise(requestAnimationFrame);
@@ -107,8 +107,19 @@ try {
           interactive:false,camera:{center:cs[0][0],zoom:28,bearing:0,pitch:25}});
         window.walk=r;
         let stats; r.onFrame(x=>{stats=x;});
-        const report=r.setWalkWorld({entities,indoor,network});
-        if(report.floors<1||report.usablePassages<1)throw Error('compiled walking sources were not installed');
+        const report=r.setWalkWorld({entities,model,network});
+        if(report.floors<1||report.usablePassages<1)throw Error('published walking sources were not installed');
+        const rejects=(input,needle)=>{
+          let message='';
+          try {r.setWalkWorld(input);} catch(error) {message=String(error);}
+          if(!message.includes(needle))throw Error('expected '+needle+', got '+message);
+        };
+        rejects({entities,indoor:model,network},'model.json, not indoor');
+        const mismatch=structuredClone(model);
+        const firstFloor=Object.values(mismatch.floors)[0];
+        firstFloor.level+=100;
+        rejects({entities,model:mismatch,network},'level mismatch');
+        rejects({entities,model,network:{...network,format:'wayfind-graph/1'}},'requires Wayfind graph/2');
         let pick=null;
         for (const edge of cs) {
           r.jumpTo({center:edge[0],zoom:28});
@@ -136,7 +147,7 @@ try {
         return {report,backend:stats.backend,adapter:stats.adapter,eye:first.eyeOverSupportM,
           firstDistance:Math.hypot(first.footM[0]-pick.from[0],first.footM[1]-pick.from[1]),
           returnError:Math.hypot(back.footM[0]-pick.from[0],back.footM[1]-pick.from[1]),
-          supportedInput:true,zoomOutWeight:high.firstPersonWeight};
+          supportedInput:true,rejectedInvalidReplacement:true,zoomOutWeight:high.firstPersonWeight};
       })()`);
       assert.equal(receipt.backend,backend);
       assert.ok(Math.abs(receipt.eye-1.6)<0.01);

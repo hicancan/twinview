@@ -186,11 +186,47 @@ export interface RegisteredRoomDoor {
   readonly ends: readonly [readonly [number, number], readonly [number, number]];
   readonly heightM: number;
 }
+/** Fields read from the canonical public entities.json. Other site fields are untouched. */
+export interface WalkPublishedEntity {
+  readonly id: EntityId;
+  readonly kind: string;
+  readonly parent?: EntityId;
+  /** On kind "floor" only, the signed storey ordinal; zero is outdoors. */
+  readonly levels?: number;
+}
+/** Unmodified public GeoJSON in WGS84 degrees, in longitude/latitude order. */
+export type WalkPublishedGeometry =
+  | {readonly type: 'Polygon'; readonly coordinates: readonly (readonly LngLat[])[]}
+  | {readonly type: 'MultiPolygon'; readonly coordinates: readonly (readonly (readonly LngLat[])[])[]};
+/** Broad GeoJSON declarations are accepted; the reader validates WalkPublishedGeometry. */
+type WalkGeoJSONInput = {readonly type: string};
+export interface WalkPublishedFloor {
+  readonly level: number;
+  readonly plate: WalkGeoJSONInput;
+  readonly cores: readonly {readonly kind: string; readonly geometry: WalkGeoJSONInput}[];
+  readonly rooms: readonly {readonly id: EntityId; readonly geometry: WalkGeoJSONInput}[];
+}
+export interface WalkPublishedModel {
+  /** When included, the existing campus entity ID in the deployed model. */
+  readonly campus?: EntityId;
+  readonly buildings: readonly {readonly id: EntityId; readonly geometry: WalkGeoJSONInput}[];
+  readonly floors: Readonly<Record<EntityId, WalkPublishedFloor>>;
+}
+export interface WalkPublishedNetwork {
+  readonly format: 'wayfind-graph/2';
+  /** Z is metres relative to the campus scene datum, not metres above local ground. */
+  readonly nodes: readonly (readonly [longitude: number, latitude: number, level: number,
+    heightM: number, building?: EntityId])[];
+  readonly edges: readonly (readonly [from: number, to: number, metres: number,
+    modes: number, name: number, kind: 'path' | 'door' | 'stairs' | 'lift'])[];
+  readonly flags: {readonly walk: 1; readonly bike?: number; readonly steps?: number;
+    readonly connector?: number; readonly public?: number};
+}
 export interface WalkWorldSources {
-  /** Existing authored JSON artifacts, either decoded or as UTF-8 JSON strings. */
-  readonly entities: string | readonly unknown[];
-  readonly indoor: string | Readonly<Record<string, unknown>>;
-  readonly network: string | object;
+  /** Three public JSON files from the same campus generation; decoded or JSON text. */
+  readonly entities: string | readonly WalkPublishedEntity[];
+  readonly model: string | WalkPublishedModel;
+  readonly network: string | WalkPublishedNetwork;
   readonly settings?: WalkSettings;
   readonly doors?: readonly RegisteredRoomDoor[];
   /** Optional supported location for resuming a session. Zoom still determines camera height. */

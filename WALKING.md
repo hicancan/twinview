@@ -11,15 +11,16 @@ and the existing map presentation unchanged.
 
 ## Browser
 
-Load the matching existing authored entity, indoor and Wayfind graph v2
-artifacts; no additional surface, page, control or pack section is needed.
-Use the same site revision and vertical datum for all inputs.
+Use the same published campus generation as the scene manifest and pack.
+Pass `entities.json`, `model.json`, and `network.json` directly, as decoded
+objects or JSON text. No second entities file, authoring `indoor.json`,
+additional pack section, or page is required.
 
 ```ts
 const scene = await attach(canvas, {manifestUrl, packUrl});
-const coverage = scene.setWalkWorld({entities, indoor, network});
+const coverage = scene.setWalkWorld({entities, model, network});
 // Optional start for an existing physical location:
-// scene.setWalkWorld({entities, indoor, network, start: {position, building, level}});
+// scene.setWalkWorld({entities, model, network, start: {position, building, level}});
 scene.onWalk(({support, progress}) => {
   // Consumers may open the matching authored level with their existing setFloor.
   // There is no invented floor or user-interface element in the walking engine.
@@ -27,6 +28,26 @@ scene.onWalk(({support, progress}) => {
 scene.walkTo(destination); // false if not a direct, continuously supported walk
 scene.follow(route.path);  // the existing Wayfind path; route solving is not duplicated
 ```
+
+The publication fields used by walking are:
+
+- `entities.json`: the normal public array. Exact `id` values are not rewritten.
+  `kind` identifies campus/building/floor/room; `parent` registers a floor to its
+  building and a room to its floor. For a floor, `levels` is its signed integer
+  storey ordinal, not the building's storey count. Level zero means outdoors.
+- `model.json`: `buildings[].{id,geometry}` provides campus obstacles.
+  `floors[floorId]` contains the matching `level`, `plate`,
+  `cores[].{kind,geometry}`, and `rooms[].{id,geometry}`. These are closed
+  GeoJSON Polygon or MultiPolygon rings in WGS84 **[longitude, latitude]**
+  degrees. Context shells are visual only for this contract.
+- `network.json`: Wayfind `wayfind-graph/2`. A node is
+  `[lng, lat, level, heightM, building?]`; nonzero levels identify the same
+  building/floor and carry metres relative to the campus scene datum, not
+  metres above terrain. A route connection comes from the graph's typed,
+  walk-enabled edges and still needs physical support at both ends. A modeled
+  floor without any graph nodes is not a walking floor; a graph floor
+  missing its model geometry is rejected. Invalid IDs, inconsistent levels
+  or heights, and missing room geometry cannot open walking support.
 
 Walk on supported scenes only. A direct target defaults to the active surface;
 to name another storey explicitly, supply both its canonical building and
@@ -49,14 +70,18 @@ does not represent adequate physical clearance. It reports `blocked` instead.
 This is model navigation, not a measured accessibility or evacuation guide.
 
 The existing selected route paint draws the guidance line and a depth-tested
-next-turn point. A registered real panel can identify its room when visible;
-a point inferred for routing is not a door panel. Unregistered wall hits
+next-turn point. An existing optional `doors` input can register a real panel:
+`{floor:{building,level},room,ends:[[x0,y0],[x1,y1]],heightM}`. The endpoints
+are campus-local XY metres and the height is above that floor. This is for
+independently registered panels only; no panel is required from the three JSON
+files and a point inferred for routing is not a door panel. Unregistered wall hits
 retain the canonical building instead of inventing a room pick.
 
 ## Native or alternate hosts
 
-Use `WalkWorld::from_artifacts` for the standard artifacts or `WalkWorld::new`
-for equivalent authored local metre geometry. Construct `WalkController` with
+Use `WalkWorld::from_artifacts(scene, entities, model, network)` for the same
+public JSON strings, or `WalkWorld::new` for independently registered local
+metre geometry in a native host. Construct `WalkController` with
 `WalkSettings`. Sample `input_context` before draining H2. Submit one
 `InputFrame` per update and pass its actual elapsed seconds to `input`.
 Movement axes and per-frame look deltas are already blended by H2. Carry the
@@ -84,8 +109,8 @@ node tests/walk-browser.mjs CHROME /path/to/sdk /path/to/twin /path/to/space /pa
 
 The synthetic fixtures test ramp and step support, wall sliding, water and void
 exclusion, room-threshold arrival, stairs, a vertical lift, 75° eye-level optics,
-reverse zoom and shared shader validation. The optional authored replay reads
-no observation originals. Supply `WALK_ROUTE_JSONL` from the Wayfind guidance
+reverse zoom and shared shader validation. The optional campus replay uses the derived published files
+`entities.json`, `model.json`, and `network.json`, with no observation originals. Supply `WALK_ROUTE_JSONL` from the Wayfind guidance
 example to record which sampled authored paths physically arrive and which are
 held. Software-browser replays exercise the exported adapter and real GPU
 pipeline through software rendering; they do not establish phone behavior or

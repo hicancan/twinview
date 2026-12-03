@@ -395,7 +395,7 @@ fn floor_request_uses_reachable_lift_once_and_does_not_leave_a_corridor_at_rando
 }
 
 #[test]
-#[ignore = "set WALK_TWIN_DIR and WALK_SPACE_DIR to compiled authored artifacts"]
+#[ignore = "set WALK_TWIN_DIR and WALK_SPACE_DIR to one published campus generation"]
 fn compiled_artifacts_keep_outdoor_water_and_unsupported_interior_out_of_walkable_space() {
     use std::{fs, path::PathBuf};
     use twinview::scene::{Manifest, Scene};
@@ -409,7 +409,7 @@ fn compiled_artifacts_keep_outdoor_water_and_unsupported_interior_out_of_walkabl
     let world = WalkWorld::from_artifacts(
         &scene,
         &fs::read_to_string(space.join("entities.json")).unwrap(),
-        &fs::read_to_string(space.join("indoor.json")).unwrap(),
+        &fs::read_to_string(space.join("model.json")).unwrap(),
         &fs::read_to_string(space.join("network.json")).unwrap(),
     )
     .unwrap();

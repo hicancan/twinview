@@ -98,13 +98,13 @@ impl Viewer {
     pub fn configure_walk(
         &mut self,
         entities: &str,
-        indoor: &str,
+        model: &str,
         graph: &str,
         options: &str,
     ) -> Result<String, JsValue> {
         let options: Configure = parse(options)?;
         let mut world =
-            WalkWorld::from_artifacts(&self.scene, entities, indoor, graph).map_err(err)?;
+            WalkWorld::from_artifacts(&self.scene, entities, model, graph).map_err(err)?;
         world.set_room_doors(options.doors).map_err(err)?;
         let mut controller = WalkController::new(options.settings).map_err(err)?;
         if let Some(target) = options.start {

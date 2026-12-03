@@ -1,14 +1,13 @@
 //! Walking support from caller-authored footprints and validated route loci.
 use super::geometry::{Polygon, Region};
 use super::WalkPolygon;
-use crate::{camera::CameraModel, overlay::FloorGeometry, scene::Scene, terrain::Terrain};
-use anyhow::{ensure, Context, Result};
+use crate::{camera::CameraModel, scene::Scene, terrain::Terrain};
+use anyhow::{ensure, Result};
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const PORTAL_TOLERANCE: f64 = 0.08;
-const MAX_WORLD_ITEMS: usize = 1_000_000;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -228,16 +227,11 @@ impl WalkWorld {
         Ok(())
     }
 
-    /// Read the existing entity collection, indoor plates/cores and Wayfind v2
-    /// graph. Missing plates, outdoor joins or matching cores are not bridged.
-    pub fn from_artifacts(
-        scene: &Scene,
-        entities: &str,
-        indoor: &str,
-        graph: &str,
-    ) -> Result<Self> {
-        let model = CameraModel::from_scene(scene)?;
-        let site = artifacts(&model, entities, indoor, graph)?;
+    /// Read the public `entities.json`, `model.json`, and `network.json`
+    /// (Wayfind graph/2) from the same campus generation as the scene.
+    pub fn from_artifacts(scene: &Scene, entities: &str, model: &str, graph: &str) -> Result<Self> {
+        let projection = CameraModel::from_scene(scene)?;
+        let site = super::release::walk_site(&projection, entities, model, graph)?;
         let bounds = scene.manifest.chunks.iter().fold(
             [
                 f64::INFINITY,
@@ -586,189 +580,4 @@ impl WalkWorld {
         }
         None
     }
-}
-
-#[derive(Deserialize)]
-struct Entity {
-    id: String,
-    kind: String,
-    parent: Option<String>,
-    level: Option<i32>,
-    geometry: Option<serde_json::Value>,
-}
-#[derive(Deserialize)]
-struct FloorGeometryRecord {
-    plate: Option<FloorGeometry>,
-    #[serde(default)]
-    cores: Vec<CoreGeometry>,
-}
-#[derive(Deserialize)]
-struct CoreGeometry {
-    kind: String,
-    geometry: FloorGeometry,
-}
-#[derive(Deserialize)]
-struct Graph {
-    format: String,
-    nodes: Vec<Node>,
-    edges: Vec<(usize, usize, f64, u32, i32, PassageKind)>,
-    flags: Flags,
-}
-#[derive(Deserialize)]
-struct Flags {
-    walk: u32,
-}
-#[derive(Deserialize)]
-struct Node(f64, f64, i32, f64, #[serde(default)] Option<String>);
-
-fn artifacts(
-    model: &CameraModel<'_>,
-    entities: &str,
-    indoor: &str,
-    graph: &str,
-) -> Result<WalkSite> {
-    let entity: Vec<Entity> = serde_json::from_str(entities)?;
-    let indoor: BTreeMap<String, FloorGeometryRecord> = serde_json::from_str(indoor)?;
-    let Graph {
-        format,
-        nodes,
-        edges,
-        flags,
-    } = serde_json::from_str(graph)?;
-    ensure!(
-        format == "wayfind-graph/2" && flags.walk != 0,
-        "walking requires Wayfind graph v2"
-    );
-    ensure!(
-        nodes.len() + edges.len() + entity.len() <= MAX_WORLD_ITEMS,
-        "walking source budget exceeded"
-    );
-    let wall_feature = |g: FloorGeometry| -> Result<Vec<WalkPolygon>> {
-        let polys = match g {
-            FloorGeometry::Polygon(x) => vec![x],
-            FloorGeometry::MultiPolygon(x) => x,
-        };
-        polys
-            .into_iter()
-            .map(|poly| {
-                poly.into_iter()
-                    .map(|ring| {
-                        ring.into_iter()
-                            .map(|c| {
-                                model
-                                    .local_xy(c)
-                                    .context("invalid walking longitude/latitude")
-                            })
-                            .collect::<Result<Vec<_>>>()
-                    })
-                    .collect::<Result<Vec<_>>>()
-                    .map(WalkPolygon)
-            })
-            .collect()
-    };
-    let mut site = WalkSite::default();
-    let mut floor_id = BTreeMap::new();
-    let mut rooms = BTreeMap::<String, Vec<WalkPolygon>>::new();
-    for e in entity {
-        match (e.kind.as_str(), e.level, e.parent, e.geometry) {
-            ("building", _, _, Some(g)) => {
-                site.walls.extend(wall_feature(serde_json::from_value(g)?)?)
-            }
-            ("floor", Some(level), Some(building), _) if level != 0 => {
-                floor_id.insert(FloorKey { building, level }, e.id);
-            }
-            ("room", _, Some(parent), Some(g)) => {
-                rooms
-                    .entry(parent)
-                    .or_default()
-                    .extend(wall_feature(serde_json::from_value(g)?)?);
-            }
-            _ => (),
-        }
-    }
-
-    let mut heights = BTreeMap::new();
-    let mut positions = Vec::with_capacity(nodes.len());
-    for Node(lng, lat, level, z, building) in nodes {
-        ensure!(z.is_finite(), "invalid graph walking height");
-        let xy = model
-            .local_xy([lng, lat])
-            .context("invalid graph coordinates")?;
-        let surface = if level == 0 {
-            WalkSurface::Outdoors
-        } else {
-            let key = FloorKey {
-                building: building.context("indoor graph node has no building")?,
-                level,
-            };
-            let remembered = heights.entry(key.clone()).or_insert(z);
-            ensure!(
-                (*remembered - z).abs() <= 0.01,
-                "mixed heights on one graph storey"
-            );
-            WalkSurface::Floor(key)
-        };
-        positions.push(WalkTarget { xy, surface });
-    }
-    let mut usable = BTreeSet::new();
-    for (key, height_m) in heights {
-        let Some(id) = floor_id.get(&key) else {
-            continue;
-        };
-        let Some(geom) = indoor.get(id) else {
-            continue;
-        };
-        let Some(plate) = geom.plate.clone() else {
-            continue;
-        };
-        let mut cores = Vec::with_capacity(geom.cores.len());
-        for c in &geom.cores {
-            let kind = match c.kind.as_str() {
-                "stairs" => PassageKind::Stairs,
-                "lift" => PassageKind::Lift,
-                _ => PassageKind::Path,
-            };
-            cores.push(WalkCore {
-                kind,
-                shapes: wall_feature(c.geometry.clone())?,
-            });
-        }
-        usable.insert(key.clone());
-        site.floors.push(WalkFloor {
-            key,
-            height_m,
-            plate: wall_feature(plate)?,
-            cores,
-            obstacles: rooms.remove(id).unwrap_or_default(),
-        });
-    }
-    for (a, b, metres, modes, _name, kind) in edges {
-        ensure!(
-            metres.is_finite() && metres >= 0.,
-            "invalid graph edge distance"
-        );
-        if modes & flags.walk == 0 {
-            continue;
-        }
-        let a = positions.get(a).context("invalid graph edge node")?;
-        let b = positions.get(b).context("invalid graph edge node")?;
-        if a.surface == b.surface {
-            if matches!(a.surface, WalkSurface::Outdoors) && kind == PassageKind::Stairs {
-                site.steps.push([a.xy, b.xy]);
-            }
-            continue;
-        }
-        if [&a.surface, &b.surface]
-            .into_iter()
-            .any(|s| matches!(s, WalkSurface::Floor(key) if !usable.contains(key)))
-        {
-            continue;
-        }
-        site.connectors.push(WalkConnection {
-            from: a.clone(),
-            to: b.clone(),
-            kind,
-        });
-    }
-    Ok(site)
 }

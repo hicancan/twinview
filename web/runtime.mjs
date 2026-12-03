@@ -242,9 +242,10 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
         walking=null; walkInput=null; sceneJSON=null;
         return null;
       }
-      if (!sources || typeof sources !== 'object' || Array.isArray(sources)) throw new TypeError('expected authored walking data');
+      if (!sources || typeof sources !== 'object' || Array.isArray(sources)) throw new TypeError('expected published campus walking data');
+      if ('indoor' in sources) throw new TypeError('setWalkWorld takes published model.json, not indoor');
       const result = JSON.parse(viewer.configure_walk(
-        encoded(sources.entities,'entities'), encoded(sources.indoor,'indoor'), encoded(sources.network,'Wayfind graph v2'),
+        encoded(sources.entities,'entities.json'), encoded(sources.model,'model.json'), encoded(sources.network,'network.json (Wayfind graph/2)'),
         JSON.stringify({settings:sources.settings,doors:sources.doors,start:sources.start}),
       ));
       walking={clock:null,camera:null,last:null};
