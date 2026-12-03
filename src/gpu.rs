@@ -803,6 +803,14 @@ impl Renderer {
         self.presentation[1] = fade;
         Ok(())
     }
+    /// A cut-away floor replaces the building shell, so it has no visible roof label.
+    pub fn building_top(&self, scene: &Scene, id: u16) -> Option<[f32; 3]> {
+        if self.overlays.building() == Some(id) {
+            return None;
+        }
+        scene.building_top(id, self.presentation[0])
+    }
+
     fn batches(&self) -> impl Iterator<Item = &Batch> {
         std::iter::once(&self.eager).chain(self.detail.values())
     }

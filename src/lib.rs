@@ -11,6 +11,7 @@ pub mod look;
 mod night;
 pub mod overlay;
 mod overlay_gpu;
+mod roof;
 pub mod scene;
 pub mod terrain;
 pub mod visibility;

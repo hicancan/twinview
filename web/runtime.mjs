@@ -248,6 +248,14 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       if (typeof id !== 'string') throw new TypeError('expected a building ID');
       return viewer.building_base_height(id) ?? null;
     },
+    buildingTop(id) {
+      verify();
+      if (typeof id !== 'string') throw new TypeError('expected a building ID');
+      const index = buildingIndex.get(id);
+      if (index === undefined) return null;
+      const point = viewer.building_top(index);
+      return point == null ? null : Array.from(point);
+    },
     setHighlight(id) {
       verify();
       if (id !== null && !buildingIndex.has(id) && !roomIndex.has(id)) return false;

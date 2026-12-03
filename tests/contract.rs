@@ -373,3 +373,58 @@ fn label_depth_readback_uses_last_frame_and_preserves_atlas_order() {
     r.resize(319,179);
     assert_eq!(r.query_visibility(&eye_points).unwrap().try_take().unwrap(),Some(vec![false;5]));
 }
+
+#[test]
+fn roof_anchor_refreshes_on_detail_and_follows_building_view() {
+    let (mut s, chunk) = setup();
+    let before = s.building_top(0, 1.).unwrap();
+    assert_eq!(before[2], 0.);
+    assert!(before[1] < 1.);
+    assert!(s.building_top(65535, 1.).is_none());
+    s.add(0, &chunk).unwrap();
+    let detailed = s.building_top(0, 1.).unwrap();
+    assert_eq!(detailed[2], 2.);
+    assert!((s.building_top(0, 0.14).unwrap()[2] - 0.28).abs() < 1e-6);
+    assert_eq!(s.building_top(1, 1.).unwrap()[2], 0.);
+    s.set_hidden(&[0]).unwrap();
+    assert!(s.building_top(0, 1.).is_none());
+    s.set_hidden(&[]).unwrap();
+    assert_eq!(s.building_top(0, 1.), Some(detailed));
+}
+
+#[test]
+#[ignore = "set TWIN_PACK_DIR to the compiled campus fixture"]
+fn real_roof_anchors_land_on_rendered_meshed_roofs() {
+    let dir = std::path::PathBuf::from(std::env::var_os("TWIN_PACK_DIR").unwrap());
+    let manifest: Manifest = serde_json::from_reader(
+        std::fs::File::open(dir.join("manifest.json")).unwrap()
+    ).unwrap();
+    let mut pack = std::fs::File::open(dir.join("twin.pack")).unwrap();
+    let eager = manifest.eager.read(&mut pack).unwrap();
+    let mut scene = Scene::from_manifest(manifest, &eager).unwrap();
+    let ids: Vec<_> = ["仙林/教2", "仙林/教3", "仙林/一食堂"].iter().map(|name| {
+        scene.manifest.buildings.iter().position(|n| n == name).unwrap() as u16
+    }).collect();
+    let coarse: Vec<_> = ids.iter().map(|&i| scene.building_top(i, 1.).unwrap()).collect();
+    let palette = scene.manifest.palette.span.read(&mut pack).unwrap();
+    scene.set_palette(&palette).unwrap();
+    for i in 0..scene.manifest.chunks.len() {
+        if scene.manifest.chunks[i].buildings.iter().any(|id| ids.contains(id)) {
+            let chunk = scene.manifest.chunks[i].span.read(&mut pack).unwrap();
+            scene.add(i, &chunk).unwrap();
+        }
+    }
+    let geometry = scene.bake();
+    for (j, &id) in ids.iter().enumerate() {
+        let [x, y, z] = scene.building_top(id, 1.).unwrap();
+        let cam = Camera {
+            position: [x, y, z + 140.], quaternion:[0.,0.,0.,1.],
+            fov_v_deg: 40., width: 600, height: 600, center_offset: [0.,0.],
+        };
+        let (hit, distance) = geometry.hit(&cam, 0.5, 0.5).unwrap();
+        println!("{} coarse {:.3} m, roof {:.3} m, ray {:.3} m",
+                 scene.manifest.buildings[id as usize], coarse[j][2], z, distance);
+        assert_eq!(hit, id);
+        assert!((distance - (140. - Camera::NEAR_M)).abs() < 0.08);
+    }
+}

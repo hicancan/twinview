@@ -7,7 +7,7 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashSet};
+use std::{collections::{BTreeMap, HashSet}, sync::RwLock};
 
 const SECTION_LIMIT: u64 = 32 * 1024 * 1024;
 
@@ -403,6 +403,7 @@ pub struct Scene {
     hidden: HashSet<u16>,
     pub appearance: RoomAppearance,
     building_meta: BuildingMetadata,
+    roofs: RwLock<BTreeMap<u16, Option<Vec3>>>,
     terrain: Terrain,
 }
 #[derive(Default)]
@@ -694,6 +695,7 @@ impl Scene {
             hidden: HashSet::new(),
             appearance: RoomAppearance::default(),
             building_meta,
+            roofs: RwLock::default(),
             terrain: Terrain::default(),
         };
         s.validate(&s.eager, true)?;
@@ -774,6 +776,14 @@ impl Scene {
         self.validate(&sec, false)?;
         self.building_meta.index_context(&sec);
         self.hidden.extend(c.buildings.iter().copied());
+        if let Ok(roofs) = self.roofs.get_mut() {
+            for &building in &c.buildings {
+                roofs.remove(&building);
+            }
+            for instance in &sec.instances {
+                roofs.remove(&instance.building);
+            }
+        }
         self.sections.insert(id, sec);
         if self.sections.len() == self.manifest.chunks.len() {
             self.building_meta.ground = None;
@@ -976,6 +986,51 @@ impl Scene {
     pub fn building_base_height(&self, building: &str) -> Option<f32> {
         let index = self.manifest.buildings.iter().position(|b| b == building)?;
         self.overlay_building_range(u16::try_from(index).ok()?).map(|(base, _)| base)
+    }
+
+    /// An interior point on the roof envelope of the active coarse or detailed geometry.
+    pub fn building_top(&self, id: u16, flatten: f32) -> Option<[f32; 3]> {
+        if id == NO_ID || self.appearance.hidden_buildings.contains(&id)
+            || !(0. ..=1.).contains(&flatten)
+        {
+            return None;
+        }
+        let metadata = *self.building_meta.by_building.get(id as usize)?;
+        let cached = self.roofs.read().ok().and_then(|r| r.get(&id).copied());
+        let mut top = match cached {
+            Some(point) => point,
+            None => {
+                let p = self.manifest.palette.count;
+                let faces = std::iter::once((&self.eager, true))
+                    .chain(self.sections.values().map(|s| (s, false)))
+                    .flat_map(|(section, eager)| {
+                        section.instances.iter().filter_map(move |inst| {
+                            if inst.building != id
+                                || (eager && inst.coarse && self.hidden.contains(&id))
+                            {
+                                return None;
+                            }
+                            let mesh = if inst.mesh < p {
+                                self.palette.as_ref()?.get(inst.mesh)?
+                            } else {
+                                section.meshes.get(inst.mesh - p)?
+                            };
+                            Some(mesh.idx.chunks_exact(3).map(move |t| {
+                                [t[0], t[1], t[2]].map(|i| {
+                                    inst.pos + inst.q * Vec3::from_array(mesh.verts[i as usize].position)
+                                })
+                            }))
+                        }).flatten()
+                    });
+                let point = crate::roof::anchor(faces);
+                if let Ok(mut roofs) = self.roofs.write() {
+                    roofs.insert(id, point);
+                }
+                point
+            }
+        }?;
+        top.z = flatten_z(top.z, decode_base(metadata), flatten);
+        Some(top.to_array())
     }
 
     pub(crate) fn has_overlay_building(&self, id: usize, building: u16) -> bool {
@@ -1344,6 +1399,7 @@ mod visibility_tests {
             hidden: HashSet::from([0]),
             appearance: RoomAppearance::default(),
             building_meta,
+            roofs: RwLock::default(),
             terrain: Terrain::default(),
         }
     }

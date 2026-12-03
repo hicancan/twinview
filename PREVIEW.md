@@ -46,6 +46,11 @@ const unsubscribe = renderer.onFrame(({fps, p95FrameMs, backend, chunksLoaded}) 
   points may project outside the canvas; points behind it return null.
   Pick queries the most recently drawn view and can return null for either
   identity; `unproject` returns an actual terrain/water surface point.
+- **Roof labels.** Use `buildingTop(id)` for a roof-interior point from the
+  current packed mesh, not a height from the floor model. Its `[lng, lat, heightM]`
+  tuple feeds directly into `project` and `visible`. It updates when streamed
+  detail replaces the coarse roof, follows flattening, and returns `null` when
+  no roof is drawn for the building (including hidden and open-floor shells).
 - **Rooms.** Canonical IDs are exposed in the typed `scene` identity list.
   Room picking/highlights only apply to geometry carrying an authored room
   index. A search result may still mark its authored plan location in the demo,

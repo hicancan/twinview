@@ -7,6 +7,8 @@ async function host(canvas: HTMLCanvasElement, mapCamera: Camera) {
   });
   renderer.setCamera(mapCamera);
   renderer.setTime(new Date());
+  const roof = renderer.buildingTop('仙林/教3');
+  if (roof) { renderer.project(roof); await renderer.visible([roof]); }
   const rooms = new Map<string, RoomState>([['仙林/教3-601','free']]);
   renderer.setRoomStates(rooms);
   // @ts-expect-error invalid state values must not silently type-check

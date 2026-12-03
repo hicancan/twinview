@@ -213,6 +213,11 @@ export interface Twinview {
   /** Height for caller-owned room/cores labels, in campus-local metres. */
   floorRoomHeight(): number | null;
   buildingBaseHeight(id: EntityId): number | null;
+  /** Roof-interior label anchor in the same WGS84/local-height coordinates as project and visible.
+   * Uses the active packed geometry (coarse until detail arrives), follows flattening, and is
+   * null for unknown, hidden, open-floor, or roofless buildings. Query again after streaming.
+   */
+  buildingTop(id: EntityId): LngLatHeight | null;
   /** Null clears. A noncanonical/unknown ID returns false without changing selection. */
   setHighlight(buildingOrRoom: EntityId | null): boolean;
   /** CSS pixels from the top-left of the caller's canvas, on the last presented view. */

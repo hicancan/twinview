@@ -113,3 +113,15 @@ test('MapLibre camera conventions and campus UTM projection',()=>{
   assert.ok(Math.abs((z(east)[0]-500)/(a(east)[0]-500)-2)<1e-10);
   assert.throws(()=>camera({pitch:91}),RangeError);
 });
+
+test('buildingTop returns a plain projection tuple for a canonical building', () => {
+  const {api,viewer}=engine();
+  viewer.building_top=id=>id===0 ? Float64Array.of(118.93,32.11,31.75) : undefined;
+  assert.deepEqual(api.buildingTop('仙林/教3'),[118.93,32.11,31.75]);
+  assert.equal(api.buildingTop('仙林/教3-601'),null);
+  viewer.building_top=()=>undefined;
+  assert.equal(api.buildingTop('仙林/教3'),null);
+  assert.throws(()=>api.buildingTop(0),TypeError);
+  api.dispose();
+  assert.throws(()=>api.buildingTop('仙林/教3'),/disposed/);
+});

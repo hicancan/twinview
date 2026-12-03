@@ -53,6 +53,17 @@ impl Viewer {
             .map_err(err)?
             .ground_height([lng, lat]))
     }
+    pub fn building_top(&self, id: u32) -> Result<Option<Vec<f64>>, JsValue> {
+        let Some([x, y, z]) = u16::try_from(id).ok()
+            .and_then(|id| self.renderer.building_top(&self.scene, id))
+        else {
+            return Ok(None);
+        };
+        let model = CameraModel::from_scene(&self.scene).map_err(err)?;
+        Ok(model.lng_lat([x.into(), y.into()])
+            .map(|[lng, lat]| vec![lng, lat, z.into()]))
+    }
+
     pub fn map_unproject(
         &self,
         rendered: &str,
