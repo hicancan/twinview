@@ -2,10 +2,14 @@
 use crate::{file_range::FileRange, window};
 use anyhow::{ensure, Context, Result};
 use glam::Vec3;
+use serde::{Deserialize, Serialize};
 use std::{sync::Mutex, time::Instant};
 use twinview::{
+    camera::{BoundsOptions, CameraLimits, CameraModel, CameraPose, CameraTransition, CameraUpdate, TransitionKind, Viewport},
     gpu::Renderer,
-    scene::{sun, Camera, Manifest, Scene},
+    input::{InputContext, InputController, InputEvent, MapAction},
+    overlay::{FloorInput, RouteInput},
+    scene::{Camera, Manifest, Scene},
 };
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -32,6 +36,9 @@ pub struct PresentedFrame {
     pub eager_wire_bytes: u64,
     pub elapsed_ms: f64,
     pub more_visible: bool,
+    pub moving: bool,
+    pub pose: String,
+    pub input: String,
 }
 
 struct Attached {
@@ -90,65 +97,133 @@ impl Attached {
     }
 }
 
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Presentation {
+    lift: f32,
+    lid: f32,
+    base_m: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Projection {
+    at: [f64; 2],
+    height_m: Option<f64>,
+    building: Option<String>,
+    #[serde(default)]
+    floor: bool,
+}
+
 struct State {
     pack: FileRange,
     scene: Scene,
     attached: Option<Attached>,
-    camera: Camera,
+    pose: CameraPose,
+    last: Option<Camera>,
+    limits: CameraLimits,
     solar: Vec3,
+    routes: Option<RouteInput>,
+    floor: Option<FloorInput>,
+    floor_view: Presentation,
+    building_view: (f32, f32),
+    pixel_ratio: f32,
+    input: InputController,
+    transition: Option<(Instant, CameraTransition)>,
     start: Instant,
+    frame_clock_ms: f64,
 }
 
 impl State {
-    fn open(
-        manifest_json: &str,
-        fd: i32,
-        pack_offset: u64,
-        pack_length: u64,
-        camera_json: &str,
-        iso_time: &str,
-    ) -> Result<Self> {
+    fn open(manifest_json: &str, fd: i32, offset: u64, length: u64,
+            camera_json: &str, altitude: f64, azimuth: f64) -> Result<Self> {
         let start = Instant::now();
-        let manifest: Manifest =
-            serde_json::from_str(manifest_json).context("decode scene manifest")?;
-        ensure!(
-            manifest.pack_size()? == pack_length,
-            "pack span length disagrees with asset"
-        );
-        let mut pack = FileRange::duplicate(fd, pack_offset, pack_length)?;
+        let manifest: Manifest = serde_json::from_str(manifest_json).context("decode scene manifest")?;
+        ensure!(manifest.pack_size()? == length, "pack span length disagrees with asset");
+        let mut pack = FileRange::duplicate(fd, offset, length)?;
         let eager = manifest.eager.read(&mut pack)?;
         let scene = Scene::from_manifest(manifest, &eager)?;
-        let camera: Camera = serde_json::from_str(camera_json).context("decode frame camera")?;
-        camera.check()?;
+        let limits: CameraLimits = serde_json::from_str(r#"{"minZoom":13.5,"maxZoom":21,"maxPitch":60}"#)?;
+        let pose = serde_json::from_str::<CameraPose>(camera_json)?.updated(CameraUpdate::default(), limits)?;
         Ok(Self {
-            pack,
-            scene,
-            attached: None,
-            camera,
-            solar: sun(iso_time)?,
-            start,
+            pack, scene, attached: None, pose, last: None, limits, solar: light(altitude, azimuth)?,
+            routes: None, floor: None, floor_view: Presentation::default(),
+            building_view: (1., 0.), pixel_ratio: 1., input: InputController::default(),
+            transition: None, start, frame_clock_ms: 0.,
         })
     }
 
-    fn frame(&mut self) -> Result<Option<PresentedFrame>> {
-        let Some(view) = &mut self.attached else {
-            return Ok(None);
-        };
-        let target = match view.surface.get_current_texture() {
-            Ok(texture) => texture,
-            Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
-                view.surface.configure(&view.gpu.device, &view.config);
-                return Ok(None);
+    fn viewport(&self) -> Option<Viewport> {
+        self.attached.as_ref().map(|a| Viewport {
+            width: f64::from(a.config.width) / f64::from(self.pixel_ratio),
+            height: f64::from(a.config.height) / f64::from(self.pixel_ratio),
+            render_width: a.config.width,
+            render_height: a.config.height,
+        })
+    }
+
+    fn set_pose(&mut self, next: CameraPose, duration: f64, curve: f64, fly: bool) -> Result<()> {
+        ensure!(duration.is_finite() && duration >= 0., "invalid animation duration");
+        if duration == 0. || self.viewport().is_none() {
+            self.pose = next;
+            self.transition = None;
+        } else if let Some(viewport) = self.viewport() {
+            let kind = if fly { TransitionKind::Fly } else { TransitionKind::Ease };
+            let animation = CameraTransition::with_viewport(self.pose, next, kind, Some(duration), curve, viewport)?;
+            self.transition = Some((Instant::now(), animation));
+        }
+        Ok(())
+    }
+
+    fn apply_presentation(&self, view: &mut Attached) -> Result<()> {
+        if let Some(routes) = &self.routes { view.gpu.set_routes(&self.scene, routes.clone())?; }
+        if let Some(floor) = &self.floor { view.gpu.set_floor(&self.scene, Some(floor.clone()))?; }
+        let p = self.floor_view;
+        view.gpu.set_floor_view(p.lift, p.lid, p.base_m)?;
+        view.gpu.set_building_view(self.building_view.0, self.building_view.1)?;
+        Ok(())
+    }
+
+    fn frame(&mut self, now_ms: f64) -> Result<Option<PresentedFrame>> {
+        let Some(viewport) = self.viewport() else { return Ok(None); };
+        let target = {
+            let view = self.attached.as_ref().expect("viewport requires a surface");
+            match view.surface.get_current_texture() {
+                Ok(texture) => texture,
+                Err(wgpu::SurfaceError::Lost | wgpu::SurfaceError::Outdated) => {
+                    view.surface.configure(&view.gpu.device, &view.config);
+                    return Ok(None);
+                }
+                Err(wgpu::SurfaceError::Timeout) => return Ok(None),
+                Err(error) => return Err(error).context("acquire Android frame"),
             }
-            Err(wgpu::SurfaceError::Timeout) => return Ok(None),
-            Err(error) => return Err(error).context("acquire Android frame"),
         };
-        let camera = &mut self.camera;
-        camera.width = view.config.width;
-        camera.height = view.config.height;
+        if let Some((now, animation)) = &self.transition {
+            let elapsed = now.elapsed().as_secs_f64() * 1000.;
+            self.pose = animation.at(elapsed);
+            if elapsed >= animation.duration_ms() { self.transition = None; }
+        }
+        self.frame_clock_ms = self.frame_clock_ms.max(now_ms);
+        let input = self.input.frame(InputContext { viewport: [viewport.width, viewport.height],
+            bearing: self.pose.bearing, first_person_weight: 0. }, self.frame_clock_ms);
+        if input.interrupted { self.transition = None; }
+        let model = CameraModel::from_scene(&self.scene)?;
+        let mut click = None;
+        let mut gesture = false;
+        for op in input.map {
+            match op {
+                MapAction::Click { point, token } => click = Some((point, token)),
+                MapAction::Transform {..} => {
+                    gesture = true;
+                    self.pose = op.apply(&model, &self.pose, viewport, self.limits)?;
+                }
+            }
+        }
+        let camera = model.scene_camera(&self.pose, viewport)?;
+        let view = self.attached.as_mut().expect("viewport requires a surface");
         let first = !view.presented;
         if !first {
-            if let Some(id) = self.scene.visible(camera).into_iter().next() {
+            if let Some(id) = self.scene.visible(&camera).into_iter().next() {
                 if !self.scene.has_palette() {
                     let bytes = self.scene.manifest.palette.span.read(&mut self.pack)?;
                     self.scene.set_palette(&bytes)?;
@@ -158,93 +233,215 @@ impl State {
                 view.gpu.reload(&self.scene);
             }
         }
+        view.gpu.set_route_view(self.pose.zoom as f32, self.pixel_ratio)?;
         let texture_view = target.texture.create_view(&Default::default());
-        let draws = view.gpu.draw(
-            &texture_view,
-            camera,
-            self.solar,
-            self.start.elapsed().as_secs_f32(),
-        );
+        let draws = view.gpu.draw(&texture_view, &camera, self.solar, self.start.elapsed().as_secs_f32());
         target.present();
         view.presented = true;
         view.gpu.device.poll(wgpu::Maintain::Poll);
-        Ok(Some(PresentedFrame {
-            first,
-            adapter: view.gpu.adapter_name.clone(),
-            width: camera.width,
-            height: camera.height,
-            draws,
+        let packet = serde_json::json!({"gesture":gesture,"interrupted":input.interrupted,"click":click,
+            "roomHeight":view.gpu.floor_room_height()});
+        let result = PresentedFrame {
+            first, adapter: view.gpu.adapter_name.clone(),
+            width: camera.width, height: camera.height, draws,
             eager_wire_bytes: self.scene.manifest.eager.length,
             elapsed_ms: self.start.elapsed().as_secs_f64() * 1000.0,
-            more_visible: !self.scene.visible(camera).is_empty(),
-        }))
+            more_visible: !self.scene.visible(&camera).is_empty(),
+            moving: input.active || self.transition.is_some(),
+            pose: serde_json::to_string(&self.pose)?, input: packet.to_string(),
+        };
+        self.last = Some(camera);
+        Ok(Some(result))
     }
 }
 
-#[derive(uniffi::Object)]
-pub struct TwinRenderer {
-    state: Mutex<State>,
+fn light(altitude: f64, azimuth: f64) -> Result<Vec3> {
+    ensure!(altitude.is_finite() && (-90. ..=90.).contains(&altitude) && azimuth.is_finite(), "invalid solar angles");
+    let altitude = altitude.to_radians() as f32;
+    let azimuth = azimuth.to_radians() as f32;
+    Ok(Vec3::new(altitude.cos()*azimuth.sin(), altitude.cos()*azimuth.cos(), altitude.sin()))
 }
+
+#[derive(Serialize)]
+struct Hit { building: String, room: Option<String> }
+
+#[derive(uniffi::Object)]
+pub struct TwinRenderer { state: Mutex<State> }
 
 impl TwinRenderer {
     fn state(&self) -> Result<std::sync::MutexGuard<'_, State>> {
-        self.state
-            .lock()
-            .ok()
-            .context("Android renderer state is unavailable")
+        self.state.lock().ok().context("Android renderer state is unavailable")
     }
 }
+
 
 #[uniffi::export]
 impl TwinRenderer {
     #[uniffi::constructor]
-    pub fn open_asset(
-        manifest_json: String,
-        fd: i32,
-        pack_offset: u64,
-        pack_length: u64,
-        camera_json: String,
-        iso_time: String,
-    ) -> std::result::Result<Self, TwinRenderError> {
-        Ok(Self {
-            state: Mutex::new(State::open(
-                &manifest_json,
-                fd,
-                pack_offset,
-                pack_length,
-                &camera_json,
-                &iso_time,
-            )?),
-        })
+    pub fn open_asset(manifest_json: String, fd: i32, pack_offset: u64, pack_length: u64,
+                      camera_json: String, altitude: f64, azimuth: f64) -> std::result::Result<Self, TwinRenderError> {
+        Ok(Self { state: Mutex::new(State::open(&manifest_json, fd, pack_offset, pack_length,
+                                                &camera_json, altitude, azimuth)?) })
     }
 
-    pub fn attach(
-        &self,
-        surface_token: u64,
-        width: u32,
-        height: u32,
-    ) -> std::result::Result<(), TwinRenderError> {
-        let window =
-            window::take(surface_token).context("Android window token is missing or consumed")?;
+    pub fn attach(&self, surface_token: u64, width: u32, height: u32, pixel_ratio: f32) -> std::result::Result<(), TwinRenderError> {
+        let window = window::take(surface_token).context("Android window token is missing or consumed")?;
+        if !(pixel_ratio.is_finite() && pixel_ratio > 0.) { return Err(anyhow::anyhow!("invalid display density").into()); }
         let mut state = self.state()?;
         state.attached = None;
-        state.attached = Some(Attached::new(window, &state.scene, width, height)?);
+        state.last = None;
+        state.pixel_ratio = pixel_ratio;
+        let mut next = Attached::new(window, &state.scene, width, height)?;
+        state.apply_presentation(&mut next)?;
+        state.attached = Some(next);
         Ok(())
     }
 
     pub fn resize(&self, width: u32, height: u32) -> std::result::Result<(), TwinRenderError> {
-        if let Some(view) = &mut self.state()?.attached {
-            view.resize(width, height)?;
+        let mut state = self.state()?;
+        state.last = None;
+        if let Some(view) = &mut state.attached { view.resize(width, height)?; }
+        Ok(())
+    }
+
+    pub fn detach(&self) -> std::result::Result<(), TwinRenderError> {
+        let mut state = self.state()?;
+        state.attached = None;
+        state.last = None;
+        state.transition = None;
+        state.input.reset();
+        Ok(())
+    }
+
+    pub fn draw_frame(&self, now_ms: f64) -> std::result::Result<Option<PresentedFrame>, TwinRenderError> {
+        Ok(self.state()?.frame(now_ms)?)
+    }
+
+    pub fn input_events(&self, json: String, now_ms: f64) -> std::result::Result<(), TwinRenderError> {
+        let events: Vec<InputEvent> = serde_json::from_str(&json).context("decode Android input")?;
+        let mut s = self.state()?;
+        let clock = now_ms.max(s.frame_clock_ms);
+        for event in events { s.input.push(event, clock); }
+        Ok(())
+    }
+
+    pub fn adjust(&self, json: String, duration: f64, curve: f64, fly: bool) -> std::result::Result<(), TwinRenderError> {
+        let update: CameraUpdate = serde_json::from_str(&json).context("decode camera update")?;
+        let mut s = self.state()?;
+        let next = s.pose.updated(update, s.limits)?;
+        Ok(s.set_pose(next, duration, curve, fly)?)
+    }
+
+    pub fn fit(&self, json: String, duration: f64) -> std::result::Result<(), TwinRenderError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Fit { bounds: [[f64;2];2], options: BoundsOptions, min_zoom: Option<f64> }
+        let config: Fit = serde_json::from_str(&json).context("decode fit bounds")?;
+        let mut s = self.state()?;
+        if let Some(viewport) = s.viewport() {
+            let model = CameraModel::from_scene(&s.scene)?;
+            if let Some(mut next) = model.fit_bounds(&s.pose, viewport, s.limits, config.bounds, config.options)? {
+                if let Some(min) = config.min_zoom {
+                    // Preserve the fitted on-screen centre when applying the client's minimum.
+                    next = next.updated(CameraUpdate { zoom: Some(next.zoom.max(min)), ..Default::default() }, s.limits)?;
+                }
+                s.set_pose(next, duration, 1.42, true)?;
+            }
         }
         Ok(())
     }
 
-    pub fn draw_frame(&self) -> std::result::Result<Option<PresentedFrame>, TwinRenderError> {
-        Ok(self.state()?.frame()?)
+    pub fn steer(&self, turn: f64, lean: f64, max_pitch: f64, duration: f64) -> std::result::Result<(), TwinRenderError> {
+        let mut s = self.state()?;
+        let next = s.pose.updated(CameraUpdate { bearing: Some(s.pose.bearing+turn),
+            pitch: Some((s.pose.pitch+lean).min(max_pitch)), ..Default::default() }, s.limits)?;
+        Ok(s.set_pose(next, duration, 1.42, false)?)
     }
 
-    pub fn detach(&self) -> std::result::Result<(), TwinRenderError> {
-        self.state()?.attached = None;
+    pub fn project_points(&self, json: String) -> std::result::Result<String, TwinRenderError> {
+        let points: Vec<Projection> = serde_json::from_str(&json).context("decode projected points")?;
+        let s = self.state()?;
+        let (Some(viewport), Some(camera)) = (s.viewport(), s.last.as_ref()) else { return Ok("[]".into()); };
+        let model = CameraModel::from_scene(&s.scene)?;
+        let floor_z = s.attached.as_ref().and_then(|v| v.gpu.floor_room_height());
+        let result: Vec<_> = points.into_iter().map(|p| {
+            let [x,y] = p.at;
+            let z = if p.floor { f64::from(floor_z?) } else {
+                let ground = if let Some(building)=p.building.as_ref() {
+                    s.scene.building_base_height(building).map(f64::from).or_else(|| model.ground_height(p.at))?
+                } else if let Some(height)=p.height_m { return model.project(camera,viewport,[x,y,height]); }
+                else { model.ground_height(p.at)? };
+                ground + p.height_m.unwrap_or(0.)
+            };
+            model.project(camera,viewport,[x,y,z])
+        }).collect();
+        Ok(serde_json::to_string(&result).context("encode projected points")?)
+    }
+
+    pub fn unproject_point(&self, x: f64, y: f64) -> std::result::Result<String, TwinRenderError> {
+        let s = self.state()?;
+        let v = s.viewport().zip(s.last.as_ref());
+        let point = v.and_then(|(viewport,camera)| CameraModel::from_scene(&s.scene).ok()?.unproject(camera,viewport,[x,y],None));
+        Ok(serde_json::to_string(&point).context("encode ground position")?)
+    }
+
+    pub fn pick_at(&self, x: f64, y: f64, radius: f64) -> std::result::Result<String, TwinRenderError> {
+        let s = self.state()?;
+        let (Some(v),Some(camera),Some(viewport))=(&s.attached,s.last.as_ref(),s.viewport()) else {return Ok("null".into())};
+        let r = radius.clamp(0.,32.);
+        let result = [[0.,0.],[-r,0.],[r,0.],[0.,-r],[0.,r]].into_iter().find_map(|[dx,dy]| {
+            let a=(x+dx)/viewport.width;let b=(y+dy)/viewport.height;
+            ((0. ..=1.).contains(&a)&&(0. ..=1.).contains(&b)).then(||
+                v.gpu.pick_overlay_entity(&s.scene,camera,a as f32,b as f32)).flatten()
+        }).map(|hit| Hit{building:hit.building,room:hit.room});
+        Ok(serde_json::to_string(&result).context("encode picked entity")?)
+    }
+
+    pub fn set_sun(&self, altitude: f64, azimuth: f64) -> std::result::Result<(), TwinRenderError> {
+        self.state()?.solar = light(altitude,azimuth)?;
+        Ok(())
+    }
+
+    pub fn set_room_lights(&self, ids: Vec<String>) -> std::result::Result<(), TwinRenderError> {
+        let mut s=self.state()?;
+        let id: std::collections::HashSet<_> = ids.iter().map(String::as_str).collect();
+        let keys: Vec<_> = s.scene.manifest.rooms.iter().enumerate()
+            .filter_map(|(i,name)| id.contains(name.as_str()).then_some(i)).collect();
+        let State {scene,attached,..} = &mut *s;
+        scene.set_lights(&keys)?;
+        if let Some(view)=attached { view.gpu.reload(scene); }
+        Ok(())
+    }
+
+    pub fn set_routes(&self, json: String) -> std::result::Result<(), TwinRenderError> {
+        let input: RouteInput = serde_json::from_str(&json).context("decode route overlays")?;
+        let mut s=self.state()?;
+        let State {scene,attached,routes,..} = &mut *s;
+        if let Some(view)=attached { view.gpu.set_routes(scene,input.clone())?; }
+        *routes=Some(input);
+        Ok(())
+    }
+
+    pub fn set_floor(&self, json: String) -> std::result::Result<(), TwinRenderError> {
+        let input: Option<FloorInput> = serde_json::from_str(&json).context("decode floor overlays")?;
+        let mut s=self.state()?;
+        let State {scene,attached,floor,..} = &mut *s;
+        if let Some(view)=attached { view.gpu.set_floor(scene,input.clone())?; }
+        *floor=input;
+        Ok(())
+    }
+
+    pub fn set_floor_view(&self, lift: f32, lid: f32, base_m: Option<f32>) -> std::result::Result<(), TwinRenderError> {
+        let mut s=self.state()?;
+        if let Some(view)=&mut s.attached { view.gpu.set_floor_view(lift,lid,base_m)?; }
+        s.floor_view=Presentation{lift,lid,base_m};
+        Ok(())
+    }
+
+    pub fn set_building_view(&self, flatten: f32, fade: f32) -> std::result::Result<(), TwinRenderError> {
+        let mut s=self.state()?;
+        if let Some(view)=&mut s.attached { view.gpu.set_building_view(flatten,fade)?; }
+        s.building_view=(flatten,fade);
         Ok(())
     }
 }
