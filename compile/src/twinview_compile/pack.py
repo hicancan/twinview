@@ -32,6 +32,7 @@ class Mesh:
     uvs: np.ndarray
     ao: np.ndarray
     palette: bool = False
+    position_step_m: float | None = None  # shared lattice for physically joined meshes
 
 
 @dataclass
@@ -75,7 +76,9 @@ def encode(section: Section) -> bytes:
     for mesh in section.meshes:
         count = len(mesh.positions)
         extent = float(np.abs(mesh.positions).max()) if count else 1.
-        scale = max(extent / 32000., 1e-4)
+        scale = max(extent / 32000., 1e-4) if mesh.position_step_m is None else mesh.position_step_m
+        if not math.isfinite(scale) or scale <= 0 or extent / scale > 32767:
+            raise ValueError('mesh positions do not fit their declared quantization lattice')
         q = np.round(mesh.positions / scale).astype('<i2')
         nrm = np.round(mesh.normals * 127).astype('i1')
         # pattern coordinates relative to the mesh's own lowest corner, so they stay in range

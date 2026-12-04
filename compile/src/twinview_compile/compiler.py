@@ -260,11 +260,10 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
                  linework=linework, terrain=terrain if terrain.active else None, water=water_surfaces,
                  exact_paving=paving, road_footprint=roads.footprint)
     append_road_tiles(soup,roads.tiled(terrain, TILE_M))
-    for (i, j), by_material in sorted(soup.items()):
-        corner = (i * 256., j * 256., 0.)
-        for material, part in sorted(by_material.items()):
-            eager.instances.append(Instance(palette_count + len(eager.meshes), *corner))
-            eager.meshes.append(mesh_from(part, material_ids[material], corner))
+    from .ground_seams import ground_meshes
+    for center, mesh in ground_meshes(soup, TILE_M, material_ids):
+        eager.instances.append(Instance(palette_count + len(eager.meshes), *center))
+        eager.meshes.append(mesh)
     facade_cuts = defaultdict(list)
     for bid in building_ids:
         if bid not in masses:
