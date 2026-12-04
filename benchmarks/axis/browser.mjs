@@ -199,9 +199,15 @@ try {
     for(let n=0;n<30 && same<4;n++){
       status=await evaluate('window.axis.step(8)');
       const current=JSON.stringify([status.bytes,status.chunks,status.residency?.cpuBytes,status.residency?.gpuBytes,status.residency?.preparedPackets]);
-      same=current===last?same+1:0;last=current;
+      const pending=status.residency &&
+        (status.residency.preparedPackets || status.residency.inflightRequests || status.residency.wireReservedBytes);
+      same=current===last && !pending?same+1:0;last=current;
     }
-    settled[key]={stableAcrossMultipleFrames:same>=4,status};
+    settled[key]={
+      stableAcrossMultipleFrames:same>=4,
+      pendingWorkObservable:status.residency!=null,
+      status,
+    };
     await capture(key);
   }
   await writeFile(path.join(out,'visuals.json'),JSON.stringify(settled,null,2)+'\n');

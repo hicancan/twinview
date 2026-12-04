@@ -89,7 +89,8 @@ python benchmarks/axis/report.py --data "$DATA" --route "$OUT/route.json" --out 
   streaming path. Browser probes run on a fresh camera with their own adaptive
   history and fixed step/paint synchronization. Keyframes are separate from the
   timed pass (browser records bounded stabilization, not a promise that all
-  optional tiles were loaded).
+  optional tiles were loaded). Browser builds without residency introspection
+  only show traffic/chunk-count stability, not a confirmed empty queue.
 - `report.json` records data/route/pose hashes, renderer binary or site hash,
   adapter, and per-variant temporal scores. The collector refuses to compare
   mismatched pack, authored route, pose, viewport, clock, browser and backend.
@@ -98,6 +99,13 @@ python benchmarks/axis/report.py --data "$DATA" --route "$OUT/route.json" --out 
   serialized runs and preferably repeated cold runs; note any driver or
   concurrent workload difference. These results are not Android hardware
   measurements or proof of three-host integration.
+
+To schedule timing pairs before taking their screenshots, invoke
+`browser.mjs` with `AXIS_RUN_PASS=timing` and subsequently `AXIS_RUN_PASS=visuals`
+against the same output directory, `AXIS_ROUTE` and full
+`AXIS_RENDERER_REVISION`. Use `--completed label=folder` to combine these
+receipts. The `report.py --browser` wrapper additionally measures process
+memory; a separate capture without a memory file is reported as missing, not zero.
 
 Test the metric and reference handling with
 `python -m unittest discover -s benchmarks/axis -v` and
