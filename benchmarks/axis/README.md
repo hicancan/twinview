@@ -35,7 +35,7 @@ lens, elevation and keyframe. The movement is an accelerated 40 s route
 timeline (16 s + 16 s walk, then 8 s ascent), not a human walking speed. Default
 sampling is 12 route poses per simulated second; the renderer takes its own
 measured wall-clock time to draw them. `--axis-hz`, `--width` and `--height`
-must be identical for comparisons. Following this scripted spline is not a
+must be identical for comparisons. Following this scripted route is not a
 test of interactive movement controls or collision.
 
 The independent audit uses PyProj + Shapely for route lateral error and
