@@ -193,7 +193,7 @@ def _validate_ground_support(manifest, palette, eager, chunks):
         if mesh.palette or not 0<=mesh.material<len(manifest['materials']):
             raise ValueError('physical support must be local and use a valid neutral material index')
         if k in seen:
-            continue
+            raise ValueError('repeated physical ground support mesh')
         seen.add(k)
         xyz=np.asarray(mesh.positions)
         if xyz.ndim != 2 or xyz.shape[1] != 3 or not len(xyz) or len(xyz)%3 or not np.isfinite(xyz).all():

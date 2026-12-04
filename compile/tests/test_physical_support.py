@@ -139,6 +139,8 @@ def test_enforce_eager_only_after_quantization_winding_and_no_silent_fallback(tm
         save(base,chunks=[('one',(0,0,1,1),[],base,['ground'])])
     with pytest.raises(ValueError,match='also be visual'):
         save(Section(base.meshes,[*base.instances,replace(base.instances[0],flags=0)]))
+    with pytest.raises(ValueError,match='repeated physical ground support mesh'):
+        save(Section(base.meshes,[*base.instances,replace(base.instances[0],x=2.)]))
     for order in ([0,2,1],[0,0,2]):
         bad=replace(base.meshes[0],positions=base.meshes[0].positions[order])
         with pytest.raises(ValueError,match='upward'):save(Section([bad],base.instances))
