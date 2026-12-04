@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -42,6 +43,8 @@ def main():
     p.add_argument("--candidate-pack", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--view", action="append", choices=("gate", "library", "shore"))
+    p.add_argument("--extra-camera", action="append", default=[], metavar="NAME=FILE",
+                   help="additional already-registered renderer camera, copied unchanged")
     p.add_argument("--time", action="append", choices=("pre-dawn", "after-dawn", "noon", "twilight", "late"))
     p.add_argument("--bench", action="store_true", help="also run the native 30-second fixed orbit")
     args = p.parse_args()
@@ -49,6 +52,19 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     profiles = Path(__file__).resolve().parents[1] / "night" / "views.json"
     spec = json.loads(profiles.read_text(encoding="utf-8"))
+    views = {}
+    for view in args.view or ("gate", "library", "shore"):
+        target = args.out / f"{view}.json"
+        write_json(target, spec["views"][view]["camera"] | {
+            "width": spec["width"], "height": spec["height"]})
+        views[view] = target
+    for entry in args.extra_camera:
+        name, sep, origin = entry.partition("=")
+        if not sep or not re.fullmatch(r"[a-z][a-z0-9-]{0,40}", name) or name in views:
+            p.error("expected a unique NAME=FILE with a lowercase camera name")
+        target = args.out / f"{name}.json"
+        target.write_bytes(Path(origin).read_bytes())
+        views[name] = target
     receipt = {"mode": "native offscreen diagnostic (not a target hardware result)",
                "view_profile": file_receipt(profiles), "pairs": {}}
     for role in ("baseline", "candidate"):
@@ -59,10 +75,7 @@ def main():
         run_prefix = [str(bin_path), "--data", str(pack)]
         row = {"renderer": file_receipt(bin_path), "manifest": file_receipt(pack / "manifest.json"),
                "pack": file_receipt(pack / "twin.pack"), "captures": {}}
-        for view in args.view or ("gate", "library", "shore"):
-            camera = args.out / f"{view}.json"
-            write_json(camera, spec["views"][view]["camera"] | {
-                "width": spec["width"], "height": spec["height"]})
+        for view, camera in views.items():
             for label in args.time or ("noon", "late"):
                 name = f"{view}-{label}"
                 image = out / f"{name}.png"
