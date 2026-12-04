@@ -73,7 +73,10 @@ python benchmarks/axis/report.py --data "$DATA" --route "$OUT/route.json" --out 
   callback CPU cost, plus internal raster and geometry residency where the
   measured build provides them. Browser HTTP body bytes from the cold isolated
   server include the production asset bodies (WASM, JS, 206 pack ranges) and
-  separately count test harness assets. They exclude response headers and any
+  separately count test harness assets. Unioning exact 206 ranges separates
+  new compressed pack coverage from repeated bytes. Application-consumed
+  bytes and bodies fully served can differ when shutdown aborts a request's
+  consumption. These counts exclude response headers and any
   aborted bodies. Do not compare native and browser frame numbers directly.
 - `memory.json` records sampled peak process-family RSS at approximately 20 ms.
   This is not exact peak physical RAM, JavaScript heap, or VRAM; shared pages

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from report import key_values, report, sha256, summarize, temporal
+from report import key_values, pack_coverage, report, sha256, summarize, temporal
 from route import authored_route, freeze
 
 
@@ -57,6 +57,13 @@ class AxisTests(unittest.TestCase):
                 (root/"map"/"layers"/f"{k}.geojson").write_text(json.dumps({"features": features}))
             self.assertEqual(freeze(root, "sha")["map_revision"], "sha")
             self.assertEqual(set(freeze(root, "sha")["source_sha256"]), set(layers))
+
+    def test_different_ranges_can_repeat_pack_bytes(self):
+        spans = [{"path":"/data/twin.pack","status":206,"range":f"bytes={a}-{b}","bytes":b-a+1}
+                 for a,b in [(3,7),(0,4),(0,4)]]
+        result = pack_coverage({"requests":spans})
+        self.assertEqual(result, {"completed_responses":3,"pack_body_bytes":15,
+                                  "distinct_offset_bytes":8,"repeat_offset_bytes":7})
 
     def test_mismatched_pack_cannot_create_a_comparison_sheet(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -111,6 +111,32 @@ def compare_images(ref, candidate):
             "pixel_fraction_changed_above_3": float(np.mean(np.max(diff, axis=2) > 3))}
 
 
+def pack_coverage(download):
+    """Separate repeated range bodies from unique compressed pack offsets."""
+    if download is None:
+        return None
+    spans = []
+    for row in download["requests"]:
+        if row["path"] != "/data/twin.pack":
+            continue
+        m = re.fullmatch(r"bytes=(\d+)-(\d+)", row["range"] or "")
+        if row["status"] != 206 or not m:
+            raise ValueError("benchmark pack transfer must be an exact range")
+        a, last = map(int,m.groups())
+        b = last + 1
+        if b-a != row["bytes"]:
+            raise ValueError("HTTP body length does not match the pack range")
+        spans.append((a,b))
+    total = sum(b-a for a,b in spans)
+    distinct = 0
+    end = 0
+    for a,b in sorted(spans):
+        distinct += max(0,b-max(a,end))
+        end = max(end,b)
+    return {"completed_responses":len(spans),"pack_body_bytes":total,
+            "distinct_offset_bytes":distinct,"repeat_offset_bytes":total-distinct}
+
+
 def summarize(timing):
     frames = timing["frames"]
     intervals = [f for f in frames if f["frame_ms"] is not None]
@@ -164,6 +190,7 @@ def report(cases, out, provenance):
         result["replays"][label] = {
             "poses_sha256": sha256(poses), "timing": summarize(timing),
             "backend": timing["adapter"], "download": timing.get("download"),
+            "pack_range_coverage":pack_coverage(timing.get("download")),
             "capture": read_json(folder/"capture.json"),
             "scene_wire_bytes_read": timing.get("scene_wire_bytes_read"),
             "memory": read_json(memory) if memory.is_file() else None,
@@ -182,6 +209,8 @@ def report(cases, out, provenance):
                 "scene_wire_bytes_read":pct(baseline["scene_wire_bytes_read"], case["scene_wire_bytes_read"]),
                 "renderer_body_bytes":pct((baseline["download"] or {}).get("renderer_body_bytes"),
                                           (case["download"] or {}).get("renderer_body_bytes")),
+                "completed_scene_body_bytes":pct((baseline["download"] or {}).get("scene_body_bytes"),
+                                                 (case["download"] or {}).get("scene_body_bytes")),
                 "sampled_peak_rss_bytes":pct((baseline["memory"] or {}).get("sampled_peak_rss_bytes"),
                                              (case["memory"] or {}).get("sampled_peak_rss_bytes"))}
         for label, case in result["replays"].items() if label != cases[0][0]
