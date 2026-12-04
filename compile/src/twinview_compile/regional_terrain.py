@@ -204,7 +204,7 @@ def _covered(parts):
     """Actual existing emitted triangle footprints, not a second approximation."""
     geometries=[]
     for part in parts.values():
-        a=np.asarray(part.positions,dtype=float).reshape(-1,3,3)[:,:,:2]
+        a=np.asarray(part.arrays()[0],dtype=float).reshape(-1,3,3)[:,:,:2]
         if not len(a):
             continue
         u,v=a[:,1]-a[:,0],a[:,2]-a[:,0]

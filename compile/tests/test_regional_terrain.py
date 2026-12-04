@@ -84,3 +84,19 @@ def test_fill_is_disjoint_and_keeps_painted_base(tmp_path):
     assert shape.intersection(patch).area<1.e-6
     assert shape.union(patch).symmetric_difference(t.domain).area<1.e-6
     assert abs(sum(p.area for p in filled)-shape.area)<1.e-6
+
+def test_fill_accepts_joined_parts_without_overwriting_their_support(tmp_path):
+    from twinview_compile.road_profiles import append_road_tiles
+
+    terrain = fixture()
+    extend(terrain, field(source(tmp_path)))
+    one, two = box(8, 8, 21, 25), box(25, 26, 35, 37)
+    soup = tiles([('grass', one, 0.)], one.bounds, terrain=terrain)
+    second = tiles([('grass', two, 0.)], two.bounds, terrain=terrain)
+    append_road_tiles(soup, second)
+    parts = list(context_meshes(terrain, soup, 'grass'))
+    filled = union_all([Polygon(tri[:, :2]) for _, part in parts
+                        for tri in np.asarray(part.arrays()[0]).reshape(-1, 3, 3)])
+    reserved = one.union(two)
+    assert filled.intersection(reserved).area < 1.e-6
+    assert filled.union(reserved).symmetric_difference(terrain.domain).area < 1.e-6
