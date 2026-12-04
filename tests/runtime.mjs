@@ -13,24 +13,28 @@ function engine() {
     palette:{offset:32,length:32},chunks:[{offset:64,length:32},{offset:96,length:32}]};
   const ready=new Set();
   let blocked;
-  const reader={read:async s=>{
-    calls.push(['read',s.offset]);
-    if (s.offset===64) await new Promise(resolve=>{blocked=resolve;});
-    return new Uint8Array(32);
-  }};
+  const reader={read:async s=>{calls.push(['read',s.offset]);return new Uint8Array(32);},
+    wireRun:async run=>{calls.push(['run',run.map(s=>s.offset)]);await new Promise(resolve=>{blocked=resolve;});return new Uint8Array(64);}};
+  let staged;
+  function beginWorker(){
+    const worker={terminate(){},postMessage(msg){
+      if(msg.kind==='run') for(const id of msg.ids) queueMicrotask(()=>worker.onmessage?.({data:{id,header:'{}',
+        fields:Array.from({length:5},()=>new Uint8Array(0)),strides:[48,4,48,44,36]}}));}};
+    return worker;
+  }
   const viewer={
     map_camera:(view,w,h,pw,ph)=>JSON.stringify(sceneCamera(JSON.parse(view),m.origin_easting_northing,w,h,pw,ph)),
     frame:(p,iso)=>calls.push(['draw',JSON.parse(p),iso]),
     needed:()=>Uint32Array.from([0,1].filter(i=>!ready.has(i))),
     set_palette:()=>calls.push(['palette']),
-    add:id=>{calls.push(['add',id]);ready.add(id);},
+    begin_detail:id=>{staged=id;},finish_detail:()=>{calls.push(['install',staged]);ready.add(staged);},
     detail_in_view:()=>true,
     room_states:(i,s)=>calls.push(['rooms',[...i],[...s]]),
     highlight:(b,r)=>calls.push(['highlight',b,r]),
     pick_entity:(_,x,y)=>JSON.stringify(x<.5?{building:'仙林/教3',room:'仙林/教3-601'}:{building:'仙林/教3',room:null}),
     free:()=>calls.push(['free']),
   };
-  const runtime=createRuntime({canvas:{width:0,height:0},viewer,manifest:m,reader,
+  const runtime=createRuntime({canvas:{width:0,height:0},viewer,manifest:m,reader,beginWorker,
     transport:{requests:1,bytes:40,mode:'range'},backend:'WebGPU',adapter:'Gpu',variant:'webgpu-only',
     env:{epoch:80,now:()=>t,hidden:()=>false,size:()=>({cssW:900,cssH:600,pxW:1350,pxH:900}),
       raf:fn=>{handlers.set(++frame,fn);return frame;},cancel:id=>handlers.delete(id),
@@ -44,7 +48,7 @@ function engine() {
   };
   return {viewer,runtime,api:runtime.api,calls,tick,handlers,unblock:()=>blocked(),assertAborted:()=>assert.equal(aborts,1)};
 }
-test('public data bridge coalesces frame-frequency cameras and one concurrent chunk',async()=>{
+test('public data bridge coalesces frame-frequency cameras and one Worker range for two adjacent chunks',async()=>{
   const {runtime,api,calls,tick,handlers,unblock,assertAborted}=engine();
   runtime.initial();runtime.start(18);
   assert.deepEqual(calls.map(c=>c[0]),['draw']);
@@ -59,13 +63,13 @@ test('public data bridge coalesces frame-frequency cameras and one concurrent ch
   assert.equal(calls.length,1,'setCamera must not rerender or fetch');
   assert.ok(Math.abs(api.project([...a.center,0]).x-450)<1e-6);
   await tick();
-  assert.deepEqual(calls.filter(c=>c[0]==='read').map(c=>c[1]),[32,64]);
+  assert.deepEqual(calls.filter(c=>c[0]==='read'||c[0]==='run'),[['read',32],['run',[64,96]]]);
   await tick();
-  assert.deepEqual(calls.filter(c=>c[0]==='read').map(c=>c[1]),[32,64]);
+  assert.deepEqual(calls.filter(c=>c[0]==='read'||c[0]==='run'),[['read',32],['run',[64,96]]]);
   unblock(); await tick();
   await tick(300);
   await tick();
-  assert.deepEqual(calls.filter(c=>c[0]==='read').map(c=>c[1]),[32,64,96]);
+  assert.deepEqual(calls.filter(c=>c[0]==='install'),[['install',0],['install',1]]);
   assert.equal(info.chunksLoaded,2);
   assert.equal(info.backend,'WebGPU');
   assert.equal(api.pick(190,300).room,'仙林/教3-601');

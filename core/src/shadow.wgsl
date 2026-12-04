@@ -1,6 +1,9 @@
 struct Light{vp:mat4x4<f32>, presentation:vec4<f32>}
 @group(0) @binding(0) var<uniform> view:Light;
-@vertex fn vs(@location(0)p:vec3<f32>,@location(6)building:u32)->@builtin(position)vec4<f32>{
+@group(0) @binding(1) var entity_flags:texture_2d<u32>;
+@vertex fn vs(@location(0)p:vec3<f32>,@location(4)mat:u32,@location(6)building:u32)->@builtin(position)vec4<f32>{
+    let key=mat>>8u; if key!=0u {let f=textureLoad(entity_flags,vec2<i32>(i32(key&255u),i32(key>>8u)),0).r;
+    if (f&2u)!=0u || ((mat&128u)!=0u && (f&1u)!=0u) {return vec4<f32>(2.,2.,2.,1.);}}
     return view.vp*vec4<f32>(building_position(p,building,view.presentation.x),1.);
 }
 struct ShadowCrown { @builtin(position) clip:vec4<f32>, @location(0) uv:vec2<f32>,

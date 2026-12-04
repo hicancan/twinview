@@ -18,7 +18,7 @@ const SHADOW_SIZE: u32 = 2048;
 const DEP: w::TextureFormat = w::TextureFormat::Depth24Plus;
 const ATTRS: [w::VertexAttribute; 7] =
     w::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32,4=>Uint32,5=>Float32,6=>Uint32];
-const SHADOW_ATTRS: [w::VertexAttribute; 2] = [ATTRS[0], ATTRS[6]];
+const SHADOW_ATTRS: [w::VertexAttribute; 3] = [ATTRS[0], ATTRS[4], ATTRS[6]];
 const CANOPY_ATTRS: [w::VertexAttribute; 5] =
     w::vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x2,3=>Uint32,4=>Float32];
 #[repr(C)]
@@ -67,8 +67,8 @@ pub struct Renderer {
     pub format: w::TextureFormat,
     eager: Batch,
     detail: BTreeMap<usize, Batch>,
-    hidden: usize,
-    appearance: RoomAppearance,
+    entity_texture: w::Texture,
+    entity_flags: Vec<[u8;4]>,
     overlays: OverlayGpu,
     overlay_routes: Option<RouteInput>,
     walk_vignette: f32,
@@ -463,6 +463,14 @@ impl Renderer {
         };
         let fr = w::ShaderStages::FRAGMENT;
         let vx = w::ShaderStages::VERTEX;
+        let entity_flags=crate::scene::prepared::flags(scene,None);
+        let entity_texture=d.create_texture(&w::TextureDescriptor{label:Some("building and room flags"),
+            size:w::Extent3d{width:256,height:entity_flags.len() as u32 /256,depth_or_array_layers:1},
+            format:w::TextureFormat::Rgba8Uint,usage:w::TextureUsages::TEXTURE_BINDING|w::TextureUsages::COPY_DST,
+            dimension:w::TextureDimension::D2,mip_level_count:1,sample_count:1,view_formats:&[]});
+        let entity_view=entity_texture.create_view(&Default::default());
+        q.write_texture(entity_texture.as_image_copy(),bytemuck::cast_slice(&entity_flags),
+            w::ImageDataLayout{offset:0,bytes_per_row:Some(1024),rows_per_image:None},entity_texture.size());
         let sf = layout(
             &d,
             &[
@@ -476,9 +484,10 @@ impl Renderer {
                 ),
                 (fr, tex(w::TextureSampleType::Float { filterable: true })),
                 (fr, w::BindingType::Sampler(w::SamplerBindingType::Filtering)),
+                (vx,tex(w::TextureSampleType::Uint)),
             ],
         );
-        let sl = layout(&d, &[(vx, uni)]);
+        let sl = layout(&d, &[(vx, uni),(vx,tex(w::TextureSampleType::Uint))]);
         let pl = layout(
             &d,
             &[
@@ -496,10 +505,10 @@ impl Renderer {
                 ),
             ],
         );
-        let sh_group = [0, 1].map(|i| group(&d, &sl, &[lights[i].as_entire_binding()]));
+        let sh_group = [0, 1].map(|i| group(&d,&sl,&[lights[i].as_entire_binding(),w::BindingResource::TextureView(&entity_view)]));
         let tv = w::BindingResource::TextureView;
         let sp = w::BindingResource::Sampler;
-        let eager = Batch::new(&d, scene.bake_section(None));
+        let eager = Batch::new(&d, scene.gpu_geometry(None));
         let lamp_ground = NightGround::build(&eager.geometry, &scene.manifest);
         let lamp_field = d.create_texture(&w::TextureDescriptor {
             label: Some("road lamp illumination field"),
@@ -532,7 +541,7 @@ impl Renderer {
                 tv(&shadows[1]),
                 sp(&comp),
                 tv(&lamp_field),
-                sp(&lamp_sampler),
+                sp(&lamp_sampler),tv(&entity_view),
             ],
         );
         let hdr = texture(&d, "linear compressed radiance", width, height, RG, true);
@@ -661,7 +670,7 @@ impl Renderer {
         let night_lamps = (lamp_ground.count != 0).then(|| Batch::new(&d, lamp_ground.mesh));
         let detail = scene
             .loaded()
-            .map(|id| (id, Batch::new(&d, scene.bake_view(Some(id), true))))
+            .map(|id| (id, Batch::new(&d, scene.gpu_geometry(Some(id)))))
             .collect();
         Ok((
             Self {
@@ -671,8 +680,7 @@ impl Renderer {
                 format,
                 eager,
                 detail,
-                hidden: scene.hidden_count(),
-                appearance: scene.appearance.clone(),
+                entity_texture,entity_flags,
                 overlays,
                 overlay_routes: None,
                 walk_vignette: 0.,
@@ -707,26 +715,23 @@ impl Renderer {
         ))
     }
     pub fn reload(&mut self, s: &Scene) {
-        let opened = self.overlays.building();
         let loaded_before = self.detail.len();
-        let changed = self.appearance != s.appearance;
-        if self.hidden != s.hidden_count()
-            || (changed && s.section_appearance_changed(None, &self.appearance))
-        {
-            self.eager = Batch::new(&self.device, s.bake_overlay_view(None, false, opened));
-            self.hidden = s.hidden_count();
-        }
-        if changed {
-            self.detail
-                .retain(|id, _| !s.section_appearance_changed(Some(*id), &self.appearance));
-            self.appearance.clone_from(&s.appearance);
-        }
+        self.refresh_flags(s);
         for id in s.loaded() {
-            self.detail
-                .entry(id)
-                .or_insert_with(|| Batch::new(&self.device, s.bake_overlay_view(Some(id), true, opened)));
+            self.detail.entry(id).or_insert_with(|| Batch::new(&self.device,s.gpu_geometry(Some(id))));
         }
-        if self.detail.len() > loaded_before && self.overlays.route_tiles_changed(s) {
+        self.refresh_routes(s,self.detail.len()>loaded_before);
+    }
+    fn refresh_flags(&mut self,s:&Scene){
+        let next=crate::scene::prepared::flags(s,self.overlays.building());
+        if self.entity_flags!=next {
+            self.queue.write_texture(self.entity_texture.as_image_copy(),bytemuck::cast_slice(&next),
+                w::ImageDataLayout{offset:0,bytes_per_row:Some(1024),rows_per_image:None},self.entity_texture.size());
+            self.entity_flags=next;
+        }
+    }
+    fn refresh_routes(&mut self,s:&Scene,more:bool){
+        if more && self.overlays.route_tiles_changed(s) {
             if let Some(input) = &self.overlay_routes {
                 // Keep the previous route if an exceptional newly surfaced
                 // chunk would exceed the bounded GPU carrier budget.
@@ -792,12 +797,7 @@ impl Renderer {
         let before = self.overlays.building();
         self.overlays.set_floor(&self.device, next);
         let after = self.overlays.building();
-        if before != after {
-            self.eager = Batch::new(&self.device, scene.bake_overlay_view(None, false, after));
-            self.detail.retain(|&id, _| [before, after].into_iter().flatten()
-                .all(|building| !scene.has_overlay_building(id, building)));
-            self.reload(scene);
-        }
+        if before != after { self.refresh_flags(scene); }
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -855,7 +855,10 @@ impl Renderer {
         let flatten = self.presentation[0];
         self.batches()
             .filter(|b| b.visible(vp, flatten))
-            .filter_map(|b| b.geometry.ray_hit_scaled(cam, x, y, flatten))
+            .filter_map(|b| b.geometry.ray_hit(cam,x,y,flatten,true,|id,coarse|{
+                let flags=self.entity_flags[id.wrapping_add(1) as usize][0];
+                flags&2 == 0 && (!coarse || flags&1 == 0)
+            }))
             .min_by(|a, b| a.distance.total_cmp(&b.distance))
     }
     fn pick_floor(&self, cam: &Camera, x: f32, y: f32, world: Option<EntityHit>)
@@ -1220,3 +1223,7 @@ impl Renderer {
         draws
     }
 }
+
+#[cfg(target_arch="wasm32")]
+#[path="gpu_upload.rs"]
+pub(crate) mod upload;

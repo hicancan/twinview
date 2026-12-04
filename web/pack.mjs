@@ -54,7 +54,7 @@ function inflater() {
   catch (cause) { throw Error('此浏览器不支持 deflate-raw 校园模型，请更新浏览器',{cause}); }
 }
 
-async function inflate(decoder, bytes, size, offset) {
+export async function inflateSection(bytes, size, offset, decoder=inflater()) {
   const source = new ReadableStream({start(stream) { stream.enqueue(bytes); stream.close(); }});
   try {
     const decoded = await exactBytes(source.pipeThrough(decoder), size, '解压后模型分段');
@@ -72,37 +72,43 @@ async function inflate(decoder, bytes, size, offset) {
  */
 export function packReader(url, manifest, {fetcher = fetch, onBody = () => {}, requireRange = false} = {}) {
   const {size, spans} = packSpans(manifest);
-  let full, pending = Promise.resolve();
-  async function next({offset, length, raw_length}) {
-    const span = spans.get(offset);
-    if (!span || span.length !== length || span.rawLength !== raw_length) throw Error('未知的模型分段');
-    const decoder = inflater();
-    const end = offset + length - 1;
-    if (full) return inflate(decoder,full.subarray(offset,end+1),raw_length,offset);
-    const response = await fetcher(url, {headers: {Range: `bytes=${offset}-${end}`}});
-    if (!requireRange && response.status === 200 && !response.headers.has('Content-Range')) {
-      if (size > FULL_PACK_LIMIT) {
+  let full = null;
+  let probe=null,probed=false;
+  async function get(run) {
+    if (!run.length) throw Error('empty pack range');
+    for (const [i,s] of run.entries()) {
+      const known=spans.get(s.offset);
+      if (!known || known.length !== s.length || known.rawLength !== s.raw_length ||
+          (i && s.offset !== run[i-1].offset+run[i-1].length)) throw Error('未知或不连续的模型分段');
+    }
+    const offset=run[0].offset,last=run[run.length-1],end=last.offset+last.length-1;
+    if (full) return (await full).slice(offset,end+1); // transferable: never detach the full pack.
+    const response=await fetcher(url,{headers:{Range:`bytes=${offset}-${end}`}});
+    if (!requireRange && response.status===200 && !response.headers.has('Content-Range')) {
+      if (size>FULL_PACK_LIMIT) {
         await response.body?.cancel();
         throw Error('该主机不支持 Range；模型超过 32 MiB，需换用支持 Range 的主机');
       }
-      full = await exactBody(response, size);
-      onBody({mode: 'full', bytes: size, requested: [offset, end]});
-      return inflate(decoder,full.subarray(offset,end+1),raw_length,offset);
+      if (!full) full=exactBody(response,size).then(b=>{
+        onBody({mode:'full',bytes:size,requested:[offset,end]});return b;
+      });
+      else await response.body?.cancel();
+      return (await full).slice(offset,end+1);
     }
-    const range = response.headers.get('Content-Range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/i);
-    if (response.status !== 206 || !range || +range[1] !== offset || +range[2] !== end || +range[3] !== size) {
-      await response.body?.cancel();
-      throw Error(`模型分段响应无效（HTTP ${response.status}，${offset}–${end}）`);
+    const r=response.headers.get('Content-Range')?.match(/^bytes (\d+)-(\d+)\/(\d+)$/i);
+    if (response.status!==206 || !r || +r[1]!==offset || +r[2]!==end || +r[3]!==size) {
+      await response.body?.cancel();throw Error(`模型分段响应无效（HTTP ${response.status}，${offset}–${end}）`);
     }
-    const bytes = await exactBody(response, length);
-    onBody({mode: 'range', bytes: length, requested: [offset, end]});
-    return inflate(decoder,bytes,raw_length,offset);
+    const bytes=await exactBody(response,end-offset+1);
+    onBody({mode:'range',bytes:bytes.length,requested:[offset,end]});return bytes;
   }
-  return {
-    read(span) {
-      const result = pending.then(() => next(span));
-      pending = result.catch(() => {});
-      return result;
-    },
-  };
+  async function wireRun(run){
+    // Coalesce the first capability probe. A server ignoring Range must send the pack only once.
+    if(probed)return get(run);
+    if(probe){await probe;return get(run);}
+    const first=get(run);
+    probe=first.then(()=>{probed=true;});probe.catch(()=>{});
+    try{return await first;}finally{probe=null;}
+  }
+  return {wireRun,async read(s){const d=inflater();return inflateSection(await wireRun([s]),s.raw_length,s.offset,d);}};
 }

@@ -9,6 +9,8 @@ use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use serde::Deserialize;
 use std::{collections::{BTreeMap, HashSet}, sync::RwLock};
 
+#[path="scene_prepared.rs"]
+pub(crate) mod prepared;
 const SECTION_LIMIT: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Deserialize)]
@@ -416,6 +418,7 @@ pub struct Scene {
     building_meta: BuildingMetadata,
     roofs: RwLock<BTreeMap<u16, Option<Vec3>>>,
     terrain: Terrain,
+    prepared_support: BTreeMap<usize, Vec<[[f32; 3]; 3]>>,
 }
 #[derive(Default)]
 pub struct Geometry {
@@ -435,6 +438,7 @@ struct PickMesh {
     min: Vec3,
     max: Vec3,
     base_z: Option<f32>,
+    coarse: bool,
 }
 const BASE_MASK: u32 = (1 << 25) - 1;
 const GROUND_CELL: f32 = 48.;
@@ -708,6 +712,7 @@ impl Scene {
             building_meta,
             roofs: RwLock::default(),
             terrain: Terrain::default(),
+            prepared_support: BTreeMap::new(),
         };
         s.validate(&s.eager, true)?;
         // The eager terrain and water remain the same while buildings are
@@ -951,7 +956,7 @@ impl Scene {
         self.sections.iter().filter_map(|(&id, section)| {
             let p = self.manifest.chunks[id].bounds.map(f64::from);
             let intersects = p[0] <= b[2] && p[2] >= b[0] && p[1] <= b[3] && p[3] >= b[1];
-            (intersects && section.instances.iter().any(|i| self.route_mesh(section, i, false).is_some()))
+            (intersects && (self.prepared_support.get(&id).is_some_and(|t| !t.is_empty()) || section.instances.iter().any(|i| self.route_mesh(section, i, false).is_some())))
                 .then_some(id)
         }).collect()
     }
@@ -978,7 +983,10 @@ impl Scene {
                     return None;
                 }
                 Some(([a.to_array(),b0.to_array(),c.to_array()], support_group))
-            })))
+            })).chain(tiles.iter().filter_map(|id| self.prepared_support.get(id)).flatten().copied()
+                .filter(|t| (0..2).all(|axis| t.iter().any(|p| p[axis] as f64 >= b[axis])
+                           && t.iter().any(|p| p[axis] as f64 <= b[axis+2])))
+                .map(|t| (t,0))))
     }
 
     pub(crate) fn overlay_origin(&self) -> Result<[f64; 2]> {
@@ -1047,15 +1055,12 @@ impl Scene {
         Some(top.to_array())
     }
 
-    pub(crate) fn has_overlay_building(&self, id: usize, building: u16) -> bool {
-        self.sections.get(&id).is_some_and(|s| s.instances.iter().any(|i| i.building == building))
-    }
 
     pub fn bake(&self) -> Geometry {
         let mut g = Geometry::default();
-        self.append(&self.eager, true, false, None, &mut g);
+        self.append(&self.eager, true, false, None, false, &mut g);
         for section in self.sections.values() {
-            self.append(section, false, false, None, &mut g);
+            self.append(section, false, false, None, false, &mut g);
         }
         g
     }
@@ -1068,14 +1073,19 @@ impl Scene {
     pub(crate) fn bake_overlay_view(&self, id: Option<usize>, crowns: bool, opened: Option<u16>) -> Geometry {
         let mut g = Geometry::default();
         let s = id.map_or(&self.eager, |i| &self.sections[&i]);
-        self.append(s, id.is_none(), crowns, opened, &mut g);
+        self.append(s, id.is_none(), crowns, opened, false, &mut g);
         g
     }
-    fn append(&self, s: &Section, eager: bool, crowns: bool, opened: Option<u16>, g: &mut Geometry) {
+    pub(crate) fn gpu_geometry(&self, id: Option<usize>) -> Geometry {
+        let mut g = Geometry::default();
+        self.append(id.map_or(&self.eager,|i| &self.sections[&i]),id.is_none(),id.is_some(),None,true,&mut g);
+        g
+    }
+    fn append(&self, s: &Section, eager: bool, crowns: bool, opened: Option<u16>, immutable: bool, g: &mut Geometry) {
         let p = self.manifest.palette.count;
         for inst in &s.instances {
-            if opened == Some(inst.building) || self.appearance.hides(inst)
-                || (eager && inst.coarse && self.hidden.contains(&inst.building))
+            if !immutable && (opened == Some(inst.building) || self.appearance.hides(inst)
+                || (eager && inst.coarse && self.hidden.contains(&inst.building)))
             {
                 continue;
             }
@@ -1117,7 +1127,13 @@ impl Scene {
                 let p = inst.q * Vec3::from_array(v.position) + inst.pos;
                 v.position = p.to_array();
                 v.normal = (inst.q * Vec3::from_array(v.normal)).to_array();
-                v.light = vertex_code;
+                if immutable {
+                    // Low six bits retain the material; zero upper key means no building.
+                    let key = u32::from(inst.building.wrapping_add(1));
+                    v.material |= key << 8 | ((eager && inst.coarse) as u32) << 7;
+                    // Nonnegative light codes remain available for procedural presentation meshes.
+                    v.light = if inst.room == NO_ID { 0. } else { -(f32::from(inst.room) + 1.) };
+                } else { v.light = vertex_code; }
                 v.building = building;
                 mn = mn.min(p);
                 mx = mx.max(p);
@@ -1143,6 +1159,7 @@ impl Scene {
                     min: mn,
                     max: mx,
                     base_z: (building != 0).then(|| decode_base(building)),
+                    coarse: eager && inst.coarse,
                 });
             }
         }
@@ -1177,7 +1194,7 @@ impl Geometry {
     }
 
     pub fn hit_entity(&self, cam: &Camera, x: f32, y: f32) -> Option<EntityHit> {
-        self.ray_hit(cam, x, y, 1., false)
+        self.ray_hit(cam, x, y, 1., false, |_,_| true)
     }
     pub fn hit_entity_scaled(&self, cam: &Camera, x: f32, y: f32, scale: f32) -> Option<EntityHit> {
         self.ray_hit_scaled(cam, x, y, scale)
@@ -1186,15 +1203,16 @@ impl Geometry {
     /// Includes opaque ground/context as a hit with no entity ID. Compare hits
     /// across batches by distance before discarding that sentinel.
     pub fn ray_hit_scaled(&self, cam: &Camera, x: f32, y: f32, scale: f32) -> Option<EntityHit> {
-        self.ray_hit(cam, x, y, scale, true)
+        self.ray_hit(cam, x, y, scale, true, |_,_| true)
     }
-    fn ray_hit(
+    pub(crate) fn ray_hit(
         &self,
         cam: &Camera,
         x: f32,
         y: f32,
         scale: f32,
         blockers: bool,
+        shows: impl Fn(u16,bool)->bool,
     ) -> Option<EntityHit> {
         if !scale.is_finite() || scale < 0. {
             return None;
@@ -1205,7 +1223,7 @@ impl Geometry {
         let mut best = f32::MAX;
         let mut hit = None;
         for shape in &self.pick {
-            if !blockers && shape.building == NO_ID {
+            if (!blockers && shape.building == NO_ID) || !shows(shape.building,shape.coarse) {
                 continue;
             }
             let (mut mn, mut mx) = (shape.min, shape.max);
@@ -1415,6 +1433,7 @@ mod visibility_tests {
             building_meta,
             roofs: RwLock::default(),
             terrain: Terrain::default(),
+            prepared_support: BTreeMap::new(),
         }
     }
 
@@ -1434,6 +1453,38 @@ mod visibility_tests {
         scene.set_hidden(&[1]).unwrap();
         assert!(scene.section_appearance_changed(None, &baseline));
         assert_eq!(scene.bake_section(None).i.len(), 6); // only the two land patches
+    }
+
+    #[test]
+    fn worker_packet_preserves_pick_roof_and_ready_geometry_without_rebaking_eager() {
+        let mut worker=scene(false);
+        worker.manifest.chunks[0].buildings=vec![0];
+        let packet=worker.packet(0,&[]).unwrap(); // existing decoded section in this fixture
+        let expected=worker.gpu_geometry(Some(0));
+        let mut consumer=scene(false);
+        consumer.sections.clear();consumer.hidden.clear();consumer.manifest.chunks[0].buildings=vec![0];
+        let initial=consumer.gpu_geometry(None);
+        assert_eq!(initial.v[6].material & 128,128);
+        let mut parts=prepared::Receiving::new(packet.header).unwrap();
+        assert!(parts.write(20,0,&[]).is_err());
+        for (i,field) in packet.fields.iter().enumerate(){
+            for (nth,part) in field.chunks(prepared::STRIDES[i]).enumerate(){
+                parts.write(i,nth*prepared::STRIDES[i],part).unwrap();
+            }
+        }
+        assert_eq!(parts.received,parts.header.lengths);
+        assert_eq!(bytemuck::cast_slice::<Vertex,u8>(&parts.geometry.v),bytemuck::cast_slice::<Vertex,u8>(&expected.v));
+        assert_eq!(parts.geometry.i,expected.i);
+        let at=Camera::looking(Vec3::new(0.,-0.01,20.),Vec3::ZERO,512,512);
+        let hit=parts.geometry.hit_entity(&at,0.5,0.5).unwrap();
+        assert_eq!((hit.building,hit.room),(0,Some(0)));
+        consumer.commit_packet(0,parts.header,parts.support).unwrap();
+        assert_eq!(worker.building_top(0,1.),consumer.building_top(0,1.));
+        assert_eq!(bytemuck::cast_slice::<Vertex,u8>(&initial.v),bytemuck::cast_slice::<Vertex,u8>(&consumer.gpu_geometry(None).v));
+        assert_eq!(prepared::flags(&consumer,None)[1][0],1);
+        consumer.set_hidden(&[0]).unwrap();consumer.set_room_states(&[0],&[3]).unwrap();
+        assert_eq!(&prepared::flags(&consumer,None)[1][..2],&[3,3]);
+        assert_eq!(prepared::flags(&consumer,Some(1))[2][0],2);
     }
 
     #[test]

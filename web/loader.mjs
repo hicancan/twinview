@@ -7,7 +7,7 @@ export async function openRenderer({mode='auto', force, hasGpu, load, scene, can
     const m=await bundle;
     const {raw,eager}=await scene;
     const viewer=await m.Viewer.create(surface,raw,eager,gl);
-    return {viewer,orbit:m.orbit_camera};
+    return {viewer,orbit:m.orbit_camera,compiledModule:m.compiledModule};
   }
   if(force==='gl' && !allowGl) throw Error('WebGL 2 is not in this distribution.');
   let dual;

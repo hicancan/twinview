@@ -45,7 +45,16 @@ try {
   assert.equal(receipts.reduce((total,r)=>total+r.bytes,0),file.length);
   assert.equal(first.bodyBytes,manifest.eager.length);
   assert.equal(first.range,`bytes 0-${manifest.eager.length-1}/${file.length}`);
-  console.log(JSON.stringify({sections:receipts.length,wireBytes:file.length,rawBytes,
+  const runs=[];
+  for(let a=0;a<manifest.chunks.length;a+=8) runs.push(manifest.chunks.slice(a,a+8));
+  const old=receipts.length;
+  for(let at=0;at<runs.length;at+=4) await Promise.all(runs.slice(at,at+4).map(async run=>{
+    const wire=await reader.wireRun(run),base=run[0].offset;
+    for(const span of run) assert.deepEqual(Buffer.from(wire.subarray(span.offset-base,span.offset-base+span.length)),
+      file.subarray(span.offset,span.offset+span.length));
+  }));
+  assert.equal(receipts.length-old,runs.length);
+  console.log(JSON.stringify({sections:old,coalescedRuns:runs.length,wireBytes:file.length,rawBytes,
     firstResponse:first,decodedEagerBytes:manifest.eager.raw_length,manifestBodyBytes:manifestBytes.length,
     firstFrameSceneBodyBytes:manifestBytes.length+first.bodyBytes},null,2));
 } finally { host.kill(); }

@@ -7,6 +7,8 @@ struct Palette {entries:array<Material,64>}
 @group(0) @binding(4) var shadow_sample:sampler_comparison;
 @group(0) @binding(5) var lamp_field:texture_2d<f32>;
 @group(0) @binding(6) var lamp_sampler:sampler;
+@group(0) @binding(7) var entity_flags:texture_2d<u32>;
+fn flags_at(key:u32)->vec4<u32> {return textureLoad(entity_flags,vec2<i32>(i32(key&255u),i32(key>>8u)),0);}
 fn lamps_on(h:f32)->f32 { return 1.-smoothstep(-.105,.022,h); }
 fn road_lamp(p:vec2<f32>, normal:f32, h:f32)->f32 {
     if h>=.022 || normal<=.6 {return 0.;}
@@ -23,7 +25,14 @@ fn mesh_vertex(i:In,vp:mat4x4<f32>)->V {
     // A low, walked terrace can belong to a building without being a facade.
     // Carry one fractional tag; rounded material keys and flattening stay intact.
     let terrace=ground_key>0u && i.p.z-base_metres(i.building)<1.8;
-    return V(vp*vec4<f32>(p,1.),p,n,i.uv,i.ao,i.mat,vec2<f32>(i.lit,f32(ground_key)+select(0.,.25,terrace)));
+    let key=i.mat>>8u;
+    var bf=0u; if key!=0u {bf=flags_at(key).r;}
+    var rf=0u; if i.lit<0. {rf=flags_at(u32(-i.lit)).g;}
+    var lit=max(i.lit,0.);
+    switch (rf&3u) {case 1u:{lit=1.;} case 2u:{lit=-1.;} case 3u:{lit=-2.;} default:{}}
+    if ((bf|rf)&4u)!=0u {lit-=8.;}
+    let hidden=(bf&2u)!=0u || ((i.mat&128u)!=0u && (bf&1u)!=0u);
+    return V(select(vp*vec4<f32>(p,1.),vec4<f32>(2.,2.,2.,1.),hidden),p,n,i.uv,i.ao,i.mat&63u,vec2<f32>(lit,f32(ground_key)+select(0.,.25,terrace)));
 }
 @vertex fn vs(i:In)->V{ return mesh_vertex(i,frame.vp); }
 fn hash(p:vec2<f32>)->f32{let v=fract(vec3<f32>(p.xyx)*vec3<f32>(0.1031,0.11369,0.13787));let r=v+dot(v,v.yzx+19.19);return fract((r.x+r.y)*r.z);}

@@ -1,5 +1,6 @@
 import mode from './pkg/mode.js';
 import {packReader} from './pack.mjs';
+import {openBakeWorker} from './detail-stream.mjs';
 import {createRuntime} from './runtime.mjs';
 import {bindCameraInput} from './camera-input.mjs';
 
@@ -47,7 +48,7 @@ export async function attach(canvas, {manifestUrl,packUrl,transparentSky = false
   scene.catch(()=>{});
   let viewer, active;
   try {
-    let variant, backend;
+    let variant, backend, module;
     const gpu = isSecureContext && navigator.gpu;
     const small = mode === 'dual' ? 'dual' : 'webgpu-only';
     if (gpu) {
@@ -55,7 +56,7 @@ export async function attach(canvas, {manifestUrl,packUrl,transparentSky = false
         const bundle = requestModule(small);
         bundle.catch(()=>{});
         const {raw,eager} = await scene;
-        const module = await bundle;
+        module = await bundle;
         // A failed adapter/device cannot lock the caller's canvas into WebGPU.
         // No blit or persistent second canvas: promote the surviving device.
         const scratch = canvas.ownerDocument.createElement('canvas');
@@ -80,10 +81,11 @@ export async function attach(canvas, {manifestUrl,packUrl,transparentSky = false
       canvas.width = pxW; canvas.height = pxH;
       if (transparentSky && !canvas.getContext('webgl2',{alpha:true,premultipliedAlpha:true})
           ?.getContextAttributes()?.alpha) throw Error('WebGL 2 needs an alpha-enabled canvas for transparent sky');
-      viewer = await (await bundle).Viewer.create(canvas,raw,eager,true,transparentSky);
+      module = await bundle;
+      viewer = await module.Viewer.create(canvas,raw,eager,true,transparentSky);
       backend = 'WebGL2'; variant = 'dual';
     }
-    const {manifest,reader} = await scene;
+    const {manifest,reader,eager,raw} = await scene;
     let measured = sizeFor(canvas);
     const onResize = () => { measured = sizeFor(canvas); };
     const observer = new ResizeObserver(onResize);
@@ -96,6 +98,7 @@ export async function attach(canvas, {manifestUrl,packUrl,transparentSky = false
       inUse.delete(canvas);
     };
     active = createRuntime({canvas,viewer,manifest,reader,transport,variant,backend,adapter:viewer.adapter(),
+      beginWorker:palette=>openBakeWorker(variant,module.compiledModule(),raw,eager,palette),
       camera,cameraLimits,bindInput:handlers=>bindCameraInput(canvas,viewer.input_recognizer(),handlers,
         {interactive,report:e=>window.reportError ? window.reportError(e) : console.error(e)}),
       env:{epoch,size:()=>measured,measure:onResize,now:()=>performance.now(),

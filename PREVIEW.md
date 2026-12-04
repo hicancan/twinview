@@ -68,15 +68,18 @@ const unsubscribe = renderer.onFrame(({fps, p95FrameMs, backend, chunksLoaded}) 
   change backend on a later attach. Stream errors appear in frame stats.
 - **Transport.** Serve over HTTPS, or use localhost, with matching
   `njupt-twin/2` data. Eager, palette, and each chunk are independent raw deflate
-  streams in the same pack. Each exact 206 addresses the compressed `offset` and
-  `length`; the browser checks `raw_length` after its built-in
+  streams in the same pack. A single exact 206 can carry several adjacent
+  sections; the renderer splits that range at each declared wire offset and checks `raw_length` after its built-in
   `DecompressionStream("deflate-raw")`. A browser missing this decoder must be
   updated. There is no other format or decoder. Do not apply HTTP content
   encoding to the pack. If a static host ignores Range, the API can use a single
   exact complete 200 response of this same pack, capped at 32 MiB of wire bytes
   and cached only in memory. Invalid ranges, streams, and decoded lengths are
   rejected. Cross-origin hosts must allow CORS and expose Content-Range. No
-  service worker or persistent cache is installed.
+  service worker or persistent cache is installed. Serve both backend-specific
+  module Worker entries alongside the library; the selected Worker reuses the
+  compiled WASM module without another fetch. Detail becomes visible only
+  after its last bounded upload slice and its picking data are both ready.
 
 ## Build the library and run the example
 

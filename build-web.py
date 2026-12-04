@@ -66,6 +66,9 @@ def build(variant):
                 }
                 const ret = arg0.requestDevice(arg1);"""), encoding="utf-8")
 
+    glue=loader.read_text(encoding="utf8")
+    assert "wasmModule = module" in glue, "review compiled-module sharing after updating bindgen"
+    loader.write_text(glue+"\nexport function compiledModule(){ return wasmModule; }\n",encoding="utf8")
     wasm = dest / "twinview_bg.wasm"
     before = summary(wasm)
     candidates = {"wasm_bindgen": before}
@@ -88,14 +91,15 @@ metadata = ["package.json", "twinview.d.ts", "input.d.ts"]
 later = ["interface.mjs"]
 benchmark = ["benchmark.mjs", "loader.mjs"]
 entry = library + ([] if args.library_only else demo)
-assets = entry + metadata + ([] if args.library_only else later + benchmark)
+workers = ["detail-stream.mjs","bake-thread.mjs","bake-dual.worker.mjs","bake-webgpu-only.worker.mjs"]
+assets = entry + workers + metadata + ([] if args.library_only else later + benchmark)
 for name in assets:
     if dst != root / "web":
         shutil.copyfile(root / "web" / name, dst / name)
 variants = ["webgpu-only","dual"] if args.variant == "auto" else [args.variant]
 built = {v:build(v) for v in variants}
 (dst/"pkg/mode.js").write_text(f"export default '{args.variant}';\n", encoding="utf8")
-common = entry + ["pkg/mode.js"]
+common = entry + ["detail-stream.mjs", "pkg/mode.js"]
 files = {name:summary(dst/name) for name in assets + ["pkg/mode.js"] + [
     f"pkg/{v}/{f}" for v in variants for f in ("twinview.js","twinview_bg.wasm")]}
 
@@ -111,7 +115,7 @@ report = {"mode":args.variant, "variants":built, "files":files,
           "renderer_revision":args.renderer_revision,"library_only":args.library_only,
           "gzip_method":"individual files, level 9, no headers or cache"}
 if not args.library_only:
-    bench_common = ["index.html", "campus.css", "boot.mjs", "benchmark.mjs", "loader.mjs", "pack.mjs", "pkg/mode.js"]
+    bench_common = ["index.html", "campus.css", "boot.mjs", "benchmark.mjs", "loader.mjs", "pack.mjs", "detail-stream.mjs", "pkg/mode.js"]
     bench_primary = [f for f in files if f.startswith(f"pkg/{variants[0]}/")]
     report["benchmark_first_route"] = total([*bench_common,*bench_primary])
 if args.scene_root:

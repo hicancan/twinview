@@ -3,6 +3,8 @@ import {createCameraController} from './camera-controller.mjs';
 import {intervals, projection} from './map.mjs';
 import {labelVisibility} from './visibility.mjs';
 
+import {detailStream} from './detail-stream.mjs';
+
 const NONE = 0xffffffff;
 const modes = new Map([['lit',1],['free',2],['busy',3]]);
 function unit(value, name) {
@@ -22,7 +24,7 @@ function encoded(value, label) {
   return JSON.stringify(value);
 }
 export function createRuntime({canvas,viewer,manifest,reader,transport,variant,backend,adapter,
-  camera: initialCamera,cameraLimits,bindInput,env}) {
+  camera: initialCamera,cameraLimits,bindInput,beginWorker,env}) {
   const origin = [...manifest.origin_easting_northing];
   const labelDepth = labelVisibility(viewer,origin);
   const buildings = Object.freeze([...manifest.buildings]), rooms = Object.freeze([...manifest.rooms]);
@@ -31,8 +33,8 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
   const loaded = [], listeners = new Set(), samples = [];
   const started = env.epoch ?? env.now();
   let time = new Date().toISOString(), sceneJSON, toScreen, size, prior = null, fps = null, lastSample = -Infinity;
-  let lastStats = null, first = null, firstDetail = null, drawnJSON, error = null, streaming = false;
-  let checkedCamera, hasPalette = false, requestId, dead = false, presentedId = null;
+  let lastStats = null, first = null, firstDetail = null, drawnJSON, error = null;
+  let requestId, dead = false, presentedId = null;
   const resetTiming = () => { samples.length=0; prior=null; fps=null; lastSample=-Infinity; };
   const stopObservingVisibility = env.visibility?.(resetTiming);
   let roomModes = new Map(), nextRoomModes = null, highlight = null, changedHighlight = false;
@@ -142,33 +144,17 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       try { callback(lastStats); } catch(e) { env.report(e); }
     }
   }
-  async function stream() {
-    if (streaming || dead || error || !drawnJSON || drawnJSON === checkedCamera) return;
-    const current = drawnJSON;
-    try {
-      const id = viewer.needed(current)[0];
-      if (id === undefined) { checkedCamera = current; return; }
-      streaming = true;
-      if (!hasPalette) {
-        const palette = await reader.read(manifest.palette);
-        if (dead) return;
-        viewer.set_palette(palette);
-        hasPalette = true;
-      }
-      const bytes = await reader.read(manifest.chunks[id]);
-      if (dead) return;
-      viewer.add(id,bytes);
+  const detail = detailStream({viewer,reader,manifest,beginWorker,now:env.now,
+    onError:e=>{error=e;},onInstall:id=>{
       loaded.push(id);
-      if (firstDetail === null && viewer.detail_in_view(id,drawnJSON)) presentedId = id;
-    } catch(e) {
-      if (!dead) error = String(e);
-    } finally { streaming = false; }
-  }
+      if(firstDetail===null && presentedId===null && drawnJSON && viewer.detail_in_view(id,drawnJSON)) presentedId=id;
+    }});
   function draw(now, initial = false) {
     if (dead) return;
     try {
       camera.tick(now);
       if (dead) return;
+      detail.drain();
       const walkingFrame=stepWalking(now);
       if (dead) return;
       prepare();
@@ -216,7 +202,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
         prior = now;
       }
       notify(now);
-      stream();
+      detail.request(drawnJSON);
       if (!dead) requestId = env.raf(draw);
     } catch(e) {
       if (initial) throw e;
@@ -229,6 +215,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
     if (dead) return;
     dead = true;
     if (requestId != null) env.cancel(requestId);
+    detail.dispose();
     camera.dispose();
     stopObservingVisibility?.();
     env.abort();

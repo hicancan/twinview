@@ -7,6 +7,8 @@ use crate::{
 };
 use wasm_bindgen::prelude::*;
 
+#[path = "browser_bake.rs"]
+mod bake_bridge;
 #[path = "browser_camera.rs"]
 mod camera_bridge;
 #[path = "browser_input.rs"]
@@ -28,6 +30,7 @@ pub struct Viewer {
     renderer: Renderer,
     scene: Scene,
     config: wgpu::SurfaceConfiguration,
+    upload: Option<crate::gpu::upload::Pending>,
     walking: Option<walk_bridge::WalkingHost>,
     pending_floor: Option<Option<FloorMesh>>,
     pending_floor_view: Option<(f32, f32, Option<f32>)>,
@@ -73,6 +76,7 @@ impl Viewer {
             renderer,
             scene,
             config: config.ok_or_else(|| err("no surface configuration"))?,
+            upload: None,
             walking: None,
             pending_floor: None,
             pending_floor_view: None,

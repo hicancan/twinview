@@ -21,8 +21,10 @@ const scale = Number(process.env.TWIN_TEST_DPR || 1);
 const sleep = ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const mime = {'.js':'text/javascript','.mjs':'text/javascript','.wasm':'application/wasm'};
 const page=Buffer.from('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0;background:#ff00b2}canvas{position:fixed;inset:0;width:100%;height:100%}</style><canvas></canvas>');
+const requests = new Map();
 const server = http.createServer(async(req,res)=>{
   const name = new URL(req.url,'http://localhost').pathname;
+  requests.set(name,(requests.get(name)??0)+1);
   try {
     if (name==='/') { res.writeHead(200,{'Content-Type':'text/html'}).end(page);return; }
     const official=name.startsWith('/campus/'), scene=official?campus:sample;
@@ -48,6 +50,7 @@ try {
 } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 
 async function probe(backend,url) {
+  requests.clear();
   const profile=await mkdtemp(path.join(tmpdir(),'campus-controls-'));
   const processChrome=spawn(path.resolve(chrome),['--headless=new','--user-data-dir='+profile,'--remote-debugging-port=0',
     '--remote-debugging-address=127.0.0.1','--disable-extensions','--no-first-run','--disable-background-networking',
@@ -178,7 +181,11 @@ async function probe(backend,url) {
     const unlit=await capture('normal-night-unlit');
     assert.ok(sum(auto.room)>sum(unlit.room)+100,'only the room state should switch on glazing');
     if (process.env.TWIN_TEST_FOCUS === 'f3') {
-      await evalJs('r.dispose()');
+      const variant=backend==='WebGPU'?'webgpu-only':'dual';
+    assert.ok(requests.has('/bake-'+variant+'.worker.mjs'),'incremental geometry must come from the selected Worker');
+    assert.ok(!requests.has('/bake-'+(variant==='dual'?'webgpu-only':'dual')+'.worker.mjs'));
+    assert.equal(requests.get('/pkg/'+variant+'/twinview_bg.wasm'),1,'main and Worker must share one compiled WASM');
+    await evalJs('r.dispose()');
       assert.deepEqual(exceptions,[]);
       await writeFile(path.join(out,backend+'.json'),JSON.stringify({
         backend,version,devicePixelRatio:scale,baseline,dark,restored,auto,unlit,revealed,performanceWarnings,
@@ -230,6 +237,10 @@ async function probe(backend,url) {
       assert.equal(await evalJs('stats.error'),null);
       await capture('campus-hidden-014',false);
     }
+    const variant=backend==='WebGPU'?'webgpu-only':'dual';
+    assert.ok(requests.has('/bake-'+variant+'.worker.mjs'),'incremental geometry must come from the selected Worker');
+    assert.ok(!requests.has('/bake-'+(variant==='dual'?'webgpu-only':'dual')+'.worker.mjs'));
+    assert.equal(requests.get('/pkg/'+variant+'/twinview_bg.wasm'),1,'main and Worker must share one compiled WASM');
     await evalJs('r.dispose()');
     assert.deepEqual(exceptions,[]);
     await writeFile(path.join(out,backend+'.json'),JSON.stringify({backend,version,performanceWarnings,flatten,baseline,dark,restored,auto,unlit,visible: {ms:visible.ms,count:visible.result[0].length},faded,flat,hidden,opaque,transparent},null,2));
