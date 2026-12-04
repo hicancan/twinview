@@ -130,3 +130,32 @@ def test_wet_unknown_and_reserved_cuts_survive_background_fill(tmp_path):
     assert union_all(dry).intersection(r.water.wet).area<1.e-6
     assert union_all(plane).symmetric_difference(r.water.wet.difference(r.water.uncertain)).area<1.e-6
     assert union_all(dry+plane).intersection(union_all(cuts)).area<1.e-6
+
+
+def test_both_confirmed_dry_shores_keep_their_own_level(tmp_path):
+    from twinview_compile.regional_water import Body, partition
+    from twinview_compile.regional_terrain import tie_regional_water
+    t=fixture();field_=field(source(tmp_path))
+    extend(t,field_,footprint=box(-30,100,40,160))
+    # The dry slit is just over twice the width of the 0.65 m shore lip.
+    a=box(-60.12,-45.27,-2.7,60.456);b=box(-1.13,-42.37,34.36,55.567)
+    wet=partition([Body('outer-a',a,-3.7),Body('outer-b',b,2.6)])
+    tie_regional_water(t,wet)
+    for y in (-30,0,38):
+        assert t.ground(-2.5,y)==pytest.approx(-3.7,abs=1.e-6)
+        assert t.ground(-1.33,y)==pytest.approx(2.6,abs=1.e-6)
+
+
+def test_confirmed_shores_ignore_artificial_zero_area_subtraction_edges(tmp_path):
+    from twinview_compile.regional_water import Body, partition
+    from twinview_compile.regional_terrain import tie_regional_water
+    t=fixture();extend(t,field(source(tmp_path)),footprint=box(-33,122,44,165))
+    # Simulate an overlay artifact in the union only: protects actual
+    # source polygons, not a sliver produced by self-subtraction.
+    from dataclasses import replace
+    p=box(-50.5,-65,11,32)
+    q=box(62,-58.1,107,26.3)
+    wet=partition([Body('p',p,-8.4),Body('q',q,-1.5)])
+    wet=replace(wet,wet=wet.wet.union(box(11,-61.,11.0000000003,25.)))
+    tie_regional_water(t,wet)
+    assert t.ground(11.2,-7)==pytest.approx(-8.4,abs=1.e-7)
