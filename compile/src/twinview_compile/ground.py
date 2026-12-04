@@ -164,7 +164,7 @@ def _shore_mesh(part, lake, cell, bottom, top):
                 distance += edge.length
 
 
-def tiles(pieces, bounds, relief=(), linework=(), *, terrain=None, water=()):
+def tiles(pieces, bounds, relief=(), linework=(), *, terrain=None, water=(), exact_paving=None, road_footprint=None):
     """{(i, j): {material: Part}}, each tile's pattern coordinates measured from its own corner."""
     minx, miny, maxx, maxy = bounds
     out = {}
@@ -194,6 +194,21 @@ def tiles(pieces, bounds, relief=(), linework=(), *, terrain=None, water=()):
     retaining = [(g,spec.get('bank_z_m',.08)-spec.get('drop_m',.5),spec.get('bank_z_m',.08),spec)
                  for g,spec in relief]
     retaining.extend((w.polygon,w.height_m,w.crest_m,spec) for w,spec in water if spec)
+    # The broad map layers above are generalized for delivery. Subtract shared
+    # road/plaza ownership *after* generalization; independent simplification of
+    # a field, its holes and its trim otherwise opens cracks at material seams.
+    from .paving import _polygons
+    exact_start = len(patches)
+    masks = []
+    if exact_paving is not None and not exact_paving.footprint.is_empty:
+        masks.extend(_polygons(exact_paving.footprint))
+        for material, p, z in exact_paving.faces:
+            if water or relief:
+                p = p.difference(basin)
+            patches.extend((material, z, face) for face in _polygons(p))
+    if road_footprint is not None:
+        masks.extend(_polygons(road_footprint))
+    mask_tree = STRtree(masks) if masks else None
     tree = STRtree([p for _, _, p in patches])
     i0, j0 = int(minx // TILE_M), int(miny // TILE_M)
     i1, j1 = int(maxx // TILE_M), int(maxy // TILE_M)
@@ -201,9 +216,20 @@ def tiles(pieces, bounds, relief=(), linework=(), *, terrain=None, water=()):
         for j in range(j0, j1 + 1):
             cell = rect(i * TILE_M, j * TILE_M, (i + 1) * TILE_M, (j + 1) * TILE_M)
             patch_parts = {}
+            cell_mask = None
+            if mask_tree is not None:
+                hits = mask_tree.query(cell, predicate='intersects')
+                if len(hits):
+                    cell_mask = union_all([masks[k].intersection(cell) for k in sorted(hits)])
             for index in sorted(tree.query(cell, predicate="intersects")):
                 material, z, polygon = patches[index]
-                for piece in polygons(polygon.intersection(cell),threshold(material,z)):
+                geom = polygon.intersection(cell)
+                exact = index >= exact_start
+                if (not exact and cell_mask is not None and material != 'water'
+                        and (material, z) not in linework):
+                    geom = geom.difference(cell_mask)
+                faces = _polygons(geom) if exact else polygons(geom,threshold(material,z))
+                for piece in faces:
                     if terrain is not None and material != 'water':
                         if material not in patch_parts:
                             patch_parts[material] = DrapedPart(material, terrain)
