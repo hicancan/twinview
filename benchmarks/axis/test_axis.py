@@ -5,7 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-from report import key_values, summarize, temporal
+from report import key_values, report, sha256, summarize, temporal
 from route import authored_route, freeze
 
 
@@ -57,6 +57,23 @@ class AxisTests(unittest.TestCase):
                 (root/"map"/"layers"/f"{k}.geojson").write_text(json.dumps({"features": features}))
             self.assertEqual(freeze(root, "sha")["map_revision"], "sha")
             self.assertEqual(set(freeze(root, "sha")["source_sha256"]), set(layers))
+
+    def test_mismatched_pack_cannot_create_a_comparison_sheet(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = [root/"base", root/"next"]
+            for i,p in enumerate(paths):
+                p.mkdir()
+                (p/"poses.json").write_text("{}")
+                (p/"capture.json").write_text(json.dumps({
+                    "poses_sha256":sha256(p/"poses.json"), "manifest_sha256":"manifest",
+                    "pack_sha256":"pack" if i==0 else "changed", "route_sha256":"route",
+                    "renderer_revision":"a"*40,
+                }))
+            with self.assertRaisesRegex(ValueError, "incomparable capture.*pack_sha256"):
+                report(list(zip(("base","next"),paths)),root,
+                       {"manifest_sha256":"manifest","pack_sha256":"pack","route_sha256":"route"})
+            self.assertFalse((root/"contact-sheet.png").exists())
 
     def test_labels_cannot_escape_output(self):
         for value in ("../path=x", "..=x", "a\\b=x", "x"):

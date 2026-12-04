@@ -1,5 +1,6 @@
 """Collect matched-camera replay evidence without charging screenshot readback to timing."""
 import argparse
+from collections import Counter
 import os
 import re
 import shutil
@@ -120,11 +121,18 @@ def summarize(timing):
         if not group:
             continue
         per_phase[phase] = {"count": len(group), "p95_frame_ms": float(np.percentile(group, 95, method="higher"))}
+    resident = [f["residency"] for f in frames if f.get("residency") is not None]
+    rasters = Counter("x".join(map(str,f["render_size"])) for f in frames if f.get("render_size"))
+    geometry = [f["geometry_bytes"] for f in frames if f.get("geometry_bytes") is not None]
+    targets = [f["render_target_bytes"] for f in frames if f.get("render_target_bytes") is not None]
     return {"frames": len(frames), "intervals": len(intervals), "p50_frame_ms": cutoffs[0], "p95_frame_ms": cutoffs[1],
-            "p99_frame_ms": cutoffs[2], "phase": per_phase,
-            "peak_geometry_bytes": max((f["geometry_bytes"] for f in frames if "geometry_bytes" in f), default=None),
-            "peak_render_target_bytes": max((f["render_target_bytes"] for f in frames
-                                            if f.get("render_target_bytes") is not None), default=None)}
+            "p99_frame_ms": cutoffs[2], "phase": per_phase, "render_size_frame_counts":dict(rasters),
+            "peak_geometry_bytes": max(geometry,default=None),
+            "peak_render_target_bytes": max(targets,default=None),
+            "peak_detail_cpu_bytes": max((r["cpuBytes"] for r in resident),default=None),
+            "peak_detail_gpu_bytes": max((r["gpuBytes"] for r in resident),default=None),
+            "observed_detail_evictions": max((r["evictions"] for r in resident),default=None),
+            "observed_detail_rejections": max((r["rejected"] for r in resident),default=None)}
 
 
 def report(cases, out, provenance):
@@ -165,6 +173,19 @@ def report(cases, out, provenance):
                 k: temporal(pixels(p) for p in sorted(folder.glob(f"{k}-probe-*.png")))
                 for k in LANDMARKS},
         }
+    def pct(old, new):
+        return 100*(new/old-1) if old and new is not None else None
+    baseline = result["replays"][cases[0][0]]
+    result["change_vs_first_pct"] = {
+        label: {**{p:pct(baseline["timing"][p], case["timing"][p])
+                   for p in ("p50_frame_ms","p95_frame_ms","p99_frame_ms")},
+                "scene_wire_bytes_read":pct(baseline["scene_wire_bytes_read"], case["scene_wire_bytes_read"]),
+                "renderer_body_bytes":pct((baseline["download"] or {}).get("renderer_body_bytes"),
+                                          (case["download"] or {}).get("renderer_body_bytes")),
+                "sampled_peak_rss_bytes":pct((baseline["memory"] or {}).get("sampled_peak_rss_bytes"),
+                                             (case["memory"] or {}).get("sampled_peak_rss_bytes"))}
+        for label, case in result["replays"].items() if label != cases[0][0]
+    }
     contact_sheet(cases, out/"contact-sheet.png")
     return result
 

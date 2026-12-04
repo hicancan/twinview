@@ -198,7 +198,7 @@ try {
     let same=0,last='',status;
     for(let n=0;n<30 && same<4;n++){
       status=await evaluate('window.axis.step(8)');
-      const current=JSON.stringify([status.bytes,status.chunks,status.residency?.residentBytes]);
+      const current=JSON.stringify([status.bytes,status.chunks,status.residency?.cpuBytes,status.residency?.gpuBytes,status.residency?.preparedPackets]);
       same=current===last?same+1:0;last=current;
     }
     settled[key]={stableAcrossMultipleFrames:same>=4,status};
