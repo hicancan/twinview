@@ -3,22 +3,28 @@ import unittest
 
 from shapely.geometry import box
 
-from twinview_compile.atrium import Frame, glazed_door_leaves, stair_tread
+from twinview_compile.atrium import Frame, glazed_door_leaves
+from twinview_compile.entry_transitions import resolve
 from twinview_compile.forecourt import edge_faces
 from twinview_compile.mesh import Part
 
 
 class GroundDetailTest(unittest.TestCase):
     def test_tread_has_a_real_inward_bevel_with_unchanged_envelope(self):
-        part = Part('stone')
-        stair_tread(Frame('W'), part, 2., -1., 1., .4, .145, .025)
-        positions, normals, *_ = part.arrays()
-        self.assertEqual(tuple(positions.min(axis=0)), (2., -1., 0.))
-        self.assertEqual(tuple(positions.max(axis=0)), (2.4, 1., .145))
-        self.assertTrue(((normals[:, 0] < -.6) & (normals[:, 2] > .6)).any())
-        self.assertFalse(((positions[:, 0] == 2.) & (positions[:, 2] == .145)).any())
+        spec=dict(id='C', kind='steps', building='B', facing='W', width_form='A',
+                  threshold_form='E', material='stone', count=1, rise_m=.145,
+                  run_m=.4, landing_m=.5, approach_blend_m=1., nosing_m=.025)
+        forms={'A':('B',box(2,-1,2.4,1)),'E':('B',box(2.9,-1,3,1))}
+        profile=resolve([spec],forms)['C']
+        positions,normals,*_=profile.pieces(0.).arrays()
+        self.assertAlmostEqual(positions[:,0].min(),2.)
+        self.assertAlmostEqual(positions[:,0].max(),2.9)
+        self.assertEqual(tuple(positions.min(axis=0)[1:]),(-1.,0.))
+        self.assertEqual(tuple(positions.max(axis=0)[1:]),(1.,.145))
+        self.assertTrue(((normals[:,0]<-.4)&(normals[:,2]>.85)).any())
+        self.assertFalse(((positions[:,0]<2.00001)&(positions[:,2]==.145)).any())
         with self.assertRaises(ValueError):
-            stair_tread(Frame('W'), Part('stone'), 2., -1., 1., .4, .145, .145)
+            resolve([dict(spec,nosing_m=.145)],forms)
 
     def test_glazed_leaves_keep_four_distinct_panels_and_no_new_footprint(self):
         metal, panes = Part('metal'), Part('glass')

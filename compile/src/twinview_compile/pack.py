@@ -21,6 +21,7 @@ MAX_SECTION_SIZE = 32 * 1024 * 1024
 UV_UNIT = 64          # pattern coordinates are stored in 1/64 metre
 NONE = 0xFFFF
 COARSE = 1
+PHYSICAL_SUPPORT_ONLY = 0x0004  # eager physical instance, never a draw, pick or shadow source
 PALETTE = 1
 
 
@@ -32,6 +33,7 @@ class Mesh:
     uvs: np.ndarray
     ao: np.ndarray
     palette: bool = False
+    position_step_m: float | None = None  # shared lattice for physically joined meshes
 
 
 @dataclass
@@ -67,8 +69,12 @@ def mesh_from(part: Part, material: int, origin=(0., 0., 0.), palette=False, rec
     return Mesh(material, p - np.asarray(origin), n, uv, ao, palette)
 
 
-def mesh_scale(positions):
-    return max(float(np.abs(positions).max()) / 32000., 1e-4) if len(positions) else 1e-4
+def mesh_scale(positions, position_step_m=None):
+    extent = float(np.abs(positions).max()) if len(positions) else 0.
+    scale = max(extent / 32000., 1e-4) if position_step_m is None else float(position_step_m)
+    if not math.isfinite(scale) or scale <= 0 or extent / scale > 32767:
+        raise ValueError('mesh positions do not fit their declared quantization lattice')
+    return scale
 
 
 def payload_bounds(section, palette, materials):
@@ -78,7 +84,7 @@ def payload_bounds(section, palette, materials):
     def local_bounds(mesh):
         if not len(mesh.positions):
             return None
-        scale = mesh_scale(mesh.positions)
+        scale = mesh_scale(mesh.positions, mesh.position_step_m)
         bound = np.stack((mesh.positions.min(axis=0), mesh.positions.max(axis=0)))
         lo, hi = np.round(bound / scale) * np.float32(scale)
         foliage = mesh.palette and materials[mesh.material]['pattern'].get('kind') == 'foliage'
@@ -87,6 +93,8 @@ def payload_bounds(section, palette, materials):
     local = list(map(local_bounds, (*palette.meshes, *section.meshes)))
     bounds = {}
     for inst in section.instances:
+        if inst.flags & PHYSICAL_SUPPORT_ONLY:
+            continue
         value = local[inst.mesh]
         if value is None:
             continue
@@ -135,7 +143,7 @@ def encode(section: Section) -> bytes:
     first_vertex = first_index = 0
     for mesh in section.meshes:
         count = len(mesh.positions)
-        scale = mesh_scale(mesh.positions)
+        scale = mesh_scale(mesh.positions, mesh.position_step_m)
         q = np.round(mesh.positions / scale).astype('<i2')
         nrm = np.round(mesh.normals * 127).astype('i1')
         # pattern coordinates relative to the mesh's own lowest corner, so they stay in range
@@ -163,8 +171,49 @@ def encode(section: Section) -> bytes:
     return header + b''.join(tables) + b''.join(vertices) + b''.join(indices) + b''.join(inst)
 
 
+def _validate_ground_support(manifest, palette, eager, chunks):
+    """Fail closed before any malformed physical geometry reaches a pack."""
+    decl = manifest.get('ground_support')
+    if 'ground_support' in manifest and decl != {'format':'heightfield-walk/1'}:
+        raise ValueError('unsupported ground_support declaration')
+    if any(i.flags & PHYSICAL_SUPPORT_ONLY for sec in [palette,*(row[3] for row in chunks)]
+           for i in sec.instances):
+        raise ValueError('physical support belongs to eager only')
+    seen=set()
+    for inst in eager.instances:
+        if not (inst.flags & PHYSICAL_SUPPORT_ONLY):
+            continue
+        k=inst.mesh-len(palette.meshes)
+        if (not decl or inst.flags != PHYSICAL_SUPPORT_ONLY or inst.yaw != 0
+                or not all(math.isfinite(v) for v in (inst.x,inst.y,inst.z))
+                or inst.room != NONE or inst.building != NONE
+                or not 0<=k<len(eager.meshes) or inst.mesh>0xffff):
+            raise ValueError('physical support requires an anonymous identity eager-local instance')
+        mesh=eager.meshes[k]
+        if mesh.palette or not 0<=mesh.material<len(manifest['materials']):
+            raise ValueError('physical support must be local and use a valid neutral material index')
+        if k in seen:
+            raise ValueError('repeated physical ground support mesh')
+        seen.add(k)
+        xyz=np.asarray(mesh.positions)
+        if xyz.ndim != 2 or xyz.shape[1] != 3 or not len(xyz) or len(xyz)%3 or not np.isfinite(xyz).all():
+            raise ValueError('physical support requires finite triangles')
+        # Test the bytes a consumer gets, not doubles that will turn into
+        # a flipped or collapsed triangle during signed-int16 quantization.
+        scale=mesh_scale(xyz,mesh.position_step_m)
+        xy=np.rint(xyz[:,:2]/scale).astype(np.int64).reshape(-1,3,2)
+        e=xy[:,1]-xy[:,0]; f=xy[:,2]-xy[:,0]
+        if np.any(e[:,0]*f[:,1]-e[:,1]*f[:,0]<=0):
+            raise ValueError('physical support requires upward, nondegenerate packed triangles')
+    if any(i.mesh-len(palette.meshes) in seen for i in eager.instances if not i.flags & PHYSICAL_SUPPORT_ONLY):
+        raise ValueError('a support mesh cannot also be visual geometry')
+    if decl and not seen:
+        raise ValueError('declared physical support requires eager faces')
+
+
 def write(out_dir, manifest: dict, palette: Section, eager: Section, chunks: list):
     """Eager coverage, palette, then independently streamable multi-content chunks."""
+    _validate_ground_support(manifest, palette, eager, chunks)
     out_dir.mkdir(parents=True, exist_ok=True)
     blob = bytearray()
 

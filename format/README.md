@@ -116,7 +116,7 @@ Instance (32 bytes; repeated instances times)
   i16 qx, qy, qz, qw   signed-normalized quaternion, XYZW
   u16 mesh         global mesh number within this section's view
   u16 building, room   manifest indices, 0xffff means absent
-  u16 flags        bit 0 coarse shell; bit 1 context building
+  u16 flags        bit 0 coarse shell; bit 1 context building; bit 2 physical support only
   u32 reserved
 ```
 
@@ -130,6 +130,35 @@ A multi-material component references separate meshes with one common
 transform. Context shells/glazing have no canonical building/room ID and share
 a ground-reference instance Z. Roads, bridges, landscape props and vegetation
 do not set the context bit.
+
+## Walking support
+
+New scene compilers declare `"ground_support":{"format":"heightfield-walk/1"}`.
+It denotes one authoritative surface in local projected XYZ metres: the surveyed
+or authored terrain, less registered water, unknown wet regions, voids and
+at-grade solids, with explicit physical structures (e.g. a ramp, a flight of
+stairs, or the deck of a registered bridge). Water is not an obstacle filled by
+an opaque surface: islands and genuinely open passages preserve dry support,
+and no height is extrapolated outside the source domain. Explicit height
+changes retain both levels on their boundary; no averaging across risers.
+
+Only an **eager** instance with flags exactly `0x0004`, both IDs `0xffff`,
+identity quaternion, and a positive-area, upward, eager-local non-palette mesh
+carries this geometry. Vertex indices are welded on the final transport grid;
+the reference compiler uses an exact 1/128 m binary lattice, ≤3.907 mm of
+rounding per coordinate, uniformly across tile boundaries. Visual materials,
+paint, inlays, vegetation, screen-space errors, resident chunks, and rendering
+order never add, remove or raise support. The otherwise-required material index
+is unused for physics; the instance is not drawn, picked, used as a camera
+occluder, or included in visible scene bounds. Optical terrain/reference rays
+may separately see rendered relief or water; they do not define where a foot
+can stand.
+
+A missing declaration allows a pre-contract pack to be displayed, **not** to
+supply walking support from visual meshes. A declaration without valid support
+is an error, not an instruction to synthesize a flat plane.
+Pair packs containing bit 2 with a support-aware renderer; older
+renderers do not recognize the hidden flag.
 
 ## Renderer boundary
 

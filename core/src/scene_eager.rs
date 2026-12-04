@@ -81,14 +81,14 @@ impl Scene {
         let world = Packet::from_geometry(&geometry, roofs, &[]);
         let lamps = Packet::from_geometry(&night.mesh, Vec::new(), &[]);
         let terrain = self.terrain.prepared_fields();
-        // This is the original eager instance order, including support-group
-        // identity for submillimetre seams. Water is not a dry support layer.
+        // New packs transfer only their distinct physical support; old packs
+        // still need the legacy faces to paint route lines, not for walking.
         let dry: Vec<_> = self.eager.instances.iter().enumerate().filter_map(|(id,i)| {
             self.route_mesh(&self.eager,i,true).map(|mesh| (id,i,mesh))
         }).flat_map(|(id,i,m)| m.idx.chunks_exact(3).filter_map(move |t| {
             let [a,b,c] = [t[0],t[1],t[2]].map(|n| i.q * Vec3::from_array(m.verts[n as usize].position) + i.pos);
             ((b-a).cross(c-a).z.abs() >= 1e-8).then(|| DryFace {
-                positions: [a.to_array(),b.to_array(),c.to_array()], group: 1+id as u32,
+                positions: [a.to_array(),b.to_array(),c.to_array()], group: if i.support_only { 1 } else { 1+id as u32 },
             })
         })).collect();
         let dry = bytemuck::cast_slice(&dry).to_vec();
@@ -132,6 +132,8 @@ impl Receiver {
                 && header.world.roofs.iter().all(|(id,_)| (*id as usize) < manifest.buildings.len()),
             "eager packet does not match manifest"
         );
+        ensure!(manifest.ground_support.is_none() || lengths[10] != 0,
+                "prepared eager packet is missing authoritative ground support");
         let mut seen = vec![false; manifest.chunks.len()];
         for &id in &header.terrain_priority {
             ensure!(id < seen.len() && !seen[id], "invalid eager priority");
@@ -167,6 +169,13 @@ impl Receiver {
     pub(crate) fn finish(self) -> Result<(Scene, Assets)> {
         ensure!(!self.failed && self.received == self.lengths, "incomplete eager upload");
         let Self { header,manifest,world,lamps,terrain,field,dry,.. } = self;
+        if manifest.ground_support.is_some() {
+            for face in &dry {
+                let [a,b,c] = face.positions.map(|v| Vec3::from_array(v).as_dvec3());
+                ensure!(face.group == 1 && a.is_finite() && b.is_finite() && c.is_finite()
+                    && (b-a).cross(c-a).z > 1e-8, "invalid prepared physical ground support face");
+            }
+        }
         let [width,height] = header.lamp_size;
         let coarse_roofs: BTreeMap<_,_> = world.header.roofs.into_iter().collect();
         let scene = Scene {
@@ -222,6 +231,49 @@ mod tests {
             assert_eq!((a.building,a.room,&a.indexes,a.min,a.max,a.base_z,a.coarse),
                        (b.building,b.room,&b.indexes,b.min,b.max,b.base_z,b.coarse));
         }
+    }
+
+    #[test]
+    #[ignore = "generate plain/decorated packs with the physical support fixture"]
+    fn physical_eager_fixture_matches_native_and_worker_without_using_paint() {
+        use glam::DVec2;
+        fn load(root: &std::path::Path, kind: &str) -> (String, Scene) {
+            let dir = root.join(kind);
+            let raw = std::fs::read_to_string(dir.join("manifest.json")).unwrap();
+            let mut pack = std::fs::File::open(dir.join("twin.pack")).unwrap();
+            let manifest: Manifest = serde_json::from_str(&raw).unwrap();
+            let eager = manifest.eager.read(&mut pack).unwrap();
+            let scene = Scene::from_manifest(manifest,&eager).unwrap();
+            (raw,scene)
+        }
+        let root = std::path::PathBuf::from(std::env::var_os("PHYSICAL_SUPPORT_FIXTURE_DIR").unwrap());
+        let (_, plain) = load(&root, "plain");
+        let (raw, painted) = load(&root, "decorated");
+        let scope = [0.,0.,12.,4.];
+        let proof = plain.physical_walk_surface(scope).unwrap();
+        assert!(plain.gpu_geometry(None).i.is_empty());
+        assert!(!painted.gpu_geometry(None).i.is_empty());
+        for scene in [&plain, &painted] {
+            let dry = scene.physical_walk_surface(scope).unwrap();
+            assert_eq!(dry.prepared_fields(), proof.prepared_fields());
+            assert_eq!(dry.height([2.075,2.5]),Some(0.)); // Painted strip is not a rise.
+            assert_eq!(dry.height([4.5,1.5]),None);       // A visual cover cannot bridge the real hole.
+            let flat = dry.walk_trace(DVec2::new(1.9,2.5),DVec2::new(2.3,2.5),0.,0.78,0.18).unwrap();
+            assert!(flat.step.is_none());
+            let step = dry.walk_trace(DVec2::new(7.9,2.5),DVec2::new(8.1,2.5),0.,0.78,0.18).unwrap().step.unwrap();
+            assert_eq!(step.rise,0.125);
+        }
+        let Transfer { header, fields } = painted.prepare_eager().unwrap();
+        let mut receiver = Receiver::new(serde_json::from_str(&raw).unwrap(),header).unwrap();
+        for (kind, array) in fields.iter().enumerate() {
+            let chunk_size = SLICE / STRIDES[kind] * STRIDES[kind];
+            for (i, part) in array.chunks(chunk_size).enumerate() {
+                receiver.write(kind, i * chunk_size, part).unwrap();
+            }
+        }
+        let (worker,_assets) = receiver.finish().unwrap();
+        assert_eq!(worker.physical_walk_surface(scope).unwrap().prepared_fields(),
+                   proof.prepared_fields());
     }
 
     #[test]

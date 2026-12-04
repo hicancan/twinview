@@ -11,6 +11,7 @@ from shapely.geometry import Polygon, box as rect
 from shapely.ops import unary_union
 
 from . import lettering
+from .entry_transitions import Basis
 from .mesh import box, flat, walls
 
 
@@ -26,26 +27,8 @@ def mapped_shells(profile, index):
     return list(masses(index, profile['shells']))
 
 
-class Frame:
-    def __init__(self, facing):
-        self.u, self.v = {'W': ((1, 0), (0, 1)), 'S': ((0, 1), (-1, 0)),
-                          'E': ((-1, 0), (0, -1)), 'N': ((0, -1), (1, 0))}[facing]
-
-    def xy(self, u, v):
-        return self.u[0]*u + self.v[0]*v, self.u[1]*u + self.v[1]*v
-
-    def bounds(self, shape):
-        points = [(x*self.u[0]+y*self.u[1], x*self.v[0]+y*self.v[1])
-                  for x, y in shape.envelope.exterior.coords]
-        return min(u for u,v in points), min(v for u,v in points), max(u for u,v in points), max(v for u,v in points)
-
-    def slab(self, part, u0, v0, z0, u1, v1, z1, *, underside=False):
-        (a,b),(c,d) = self.xy(u0, v0), self.xy(u1, v1)
-        box(part, min(a,c), min(b,d), z0, max(a,c), max(b,d), z1, bottom=underside)
-
-    def poly(self, u0,v0,u1,v1):
-        a,b = self.xy(u0,v0); c,d = self.xy(u1,v1)
-        return rect(min(a,c),min(b,d),max(a,c),max(b,d))
+# Retain the public frame helper; all geometry uses the same U/V basis.
+Frame = Basis.for_facing
 
 
 def prism(part, poly, z0, z1):
@@ -53,27 +36,6 @@ def prism(part, poly, z0, z1):
     flat(part,poly,z1)
     if z0 > 0:
         flat(part,poly,z0,up=False)
-
-
-def stair_tread(frame, part, u, left, right, run, top, bevel):
-    """Cut an inward nosing from a known tread, without extending its envelope."""
-    if not 0. < bevel < min(run, top):
-        raise ValueError('step bevel must fit inside its tread')
-    outline = [(u, 0.), (u + run, 0.), (u + run, top), (u + bevel, top), (u, top - bevel)]
-
-    def vertex(point, v):
-        a, z = point
-        return (*frame.xy(a, v), z)
-
-    # Counter-clockwise U/Z faces face -V. Side fans, then the open-bottom rim.
-    for i in range(1, len(outline) - 1):
-        a, b, c = outline[0], outline[i], outline[i + 1]
-        part.tri(vertex(a, left), vertex(b, left), vertex(c, left), a, b, c)
-        part.tri(vertex(a, right), vertex(c, right), vertex(b, right), a, c, b)
-    for a, b in zip(outline[1:], [*outline[2:], outline[0]]):
-        uv = lambda p, v: frame.xy(p[0], v) if a[1] == b[1] else (v, p[1])
-        part.quad(vertex(a, left), vertex(a, right), vertex(b, right), vertex(b, left),
-                  uv(a, left), uv(a, right), uv(b, right), uv(b, left))
 
 
 def glazed_door_leaves(frame, metal, glass, front, back, center, floor, width, gap, stile):
@@ -93,16 +55,41 @@ def glazed_door_leaves(frame, metal, glass, front, back, center, floor, width, g
         frame.slab(metal, front, left + stile, top - stile, back, right - stile, top)
 
 
-def assemble(out, profile, index, rooms, wall, signs):
+def front_role_bounds(profile,index,frame,key):
+    rows=list(masses(index,[profile[key]]))
+    return frame.bounds(unary_union([g for g,_,_ in rows])),max(t for _,_,t in rows)
+
+
+def front_bodies(glass,rim,glass_top,rim_top):
+    """Only the actual glazed hall and its stone bookends reach the ground.
+
+    The survey boxes for the canopy/roof/crown are placement envelopes;
+    their low coordinate alone is not an occupied storey underneath a roof.
+    Return the very same U/V slabs used to generate the visible structure.
+    """
+    u0,v0,u1,v1=glass
+    yield 'hall',(u0+.05,v0,u1,v1),glass_top
+    for vl,vr in ((rim[1],v0),(v1,rim[3])):
+        yield 'bookend',(rim[0]+1.0,vl,rim[2],vr),rim_top
+
+
+def occupied_front(profile,index,transition):
+    frame=transition.frame
+    glass,gz=front_role_bounds(profile,index,frame,'atrium')
+    rim,rz=front_role_bounds(profile,index,frame,'crown')
+    return [(frame.poly(*bounds),0.,top) for _,bounds,top in front_bodies(glass,rim,gz,rz)]
+
+
+def assemble(out, profile, index, rooms, wall, signs, *, transition):
     from .building import Placement, room_at
-    frame = Frame(profile['facing'])
+    if transition.kind != 'steps' or transition.id != profile['entry_transition'] or transition.owner != out.id:
+        raise ValueError('atrium needs its own authored entrance flight')
+    frame = transition.frame
     slab = frame.slab
     def at(key):
-        records = list(masses(index,[profile[key]]))
-        return frame.bounds(unary_union([g for g,_,_ in records])), max(t for _,_,t in records)
+        return front_role_bounds(profile,index,frame,key)
     stone, trim, metal = out.part(wall), out.part('granite-grey'), out.part('alu-grey')
     pane = out.part('glass-blue')
-    step, _ = at('steps')
     canopy, can_top = at('canopy')
     glass, glass_top = at('atrium')
     rim, rim_top = at('crown')
@@ -112,24 +99,15 @@ def assemble(out, profile, index, rooms, wall, signs):
     u0, v0, u1, v1 = glass
     v_center = (v0 + v1)/2.
     w = v1-v0
-    tiers = int(profile['risers'])
-    rises = profile['rise_m']
-    run = profile['tread_m']
-    landing = profile['landing_m']
+    tiers,rises,run = transition.tiers,transition.rise,transition.run
+    toe,left,right,bevel = transition.toe,transition.left,transition.right,transition.bevel
+    if abs(transition.upper-u0) > 1.e-6:
+        raise ValueError('atrium threshold does not meet authored exterior flight')
     detail = profile.get('entrance_detail', {})
-    bevel = detail.get('tread_bevel_m', 0.)
-    if not 0. <= bevel < min(run * .25, rises * .35):
-        raise ValueError('step bevel exceeds the authored tread or riser')
-    # The survey stair segment records an average top for a sloping profile,
-    # not the upper landing; project a regular flight backwards from the doors.
-    toe = u0-landing-run*tiers
-    left,right = step[1],step[3]
+    # Structure is real dry ground owned by the entrance profile. Keep
+    # paint, handrails and door leaves in the architectural detail pass.
     for i in range(tiers):
         u=toe+i*run
-        if bevel:
-            stair_tread(frame, trim, u, left, right, run, (i + 1) * rises, bevel)
-        else:
-            slab(trim,u,left,0.,u+run,right,(i+1)*rises)
         # Riser paint is vertical. Walking surfaces remain grey stone even
         # when viewed from above. The warm band is a semantic approximation.
         if 'riser_paint' in profile:
@@ -144,7 +122,6 @@ def assemble(out, profile, index, rooms, wall, signs):
             paint('concrete-light',v-.72,v+.72,.052)
             paint('roof-terracotta',v+.76,v+1.24,.052)
     floor = tiers*rises
-    slab(trim,toe+tiers*run,left,0.,u0+.12,right,floor)
     for v in (left+.13, right-.13):
         for i in range(tiers+1):
             u = toe+i*run
@@ -161,7 +138,9 @@ def assemble(out, profile, index, rooms, wall, signs):
                     metal.quad((c,d,zb-.06),(c,d,zb),(a,b,za),(a,b,za-.06),(u+run,0),(u+run,.06),(u,.06),(u,0))
         slab(metal,toe+tiers*run,v-.035,floor+.94,u0,v+.035,floor+1.)
     # A recessed glazed entrance flanked by independently rising stone bookends.
-    slab(pane,u0+.05,v0,0,u1,v1,glass_top)
+    bodies=list(front_bodies(glass,rim,glass_top,rim_top))
+    a,b,c,d=bodies[0][1]
+    slab(pane,a,b,0,c,d,bodies[0][2])
     yaw = math.atan2(frame.u[0],-frame.u[1])
     cols,rows=profile['glass_grid']
     bay, band=w/cols,glass_top/rows
@@ -183,8 +162,8 @@ def assemble(out, profile, index, rooms, wall, signs):
                   (*frame.xy(u0-.10,vl),z1),(*frame.xy(u0-.10,vr),z1)]
         out.part('glass-dark').quad(*vertices,(vr,z0),(vl,z0),(vl,z1),(vr,z1))
         slab(metal,u0-.40,vl,z0-.05,u0-.32,vr,z0+.04,underside=True)
-    for vl, vr in [(rim[1],v0), (v1,rim[3])]:
-        slab(stone,rim[0]+1.0,vl,0,rim[2],vr,rim_top)
+    for _,(a,vl,c,vr),top in bodies[1:]:
+        slab(stone,a,vl,0,c,vr,top)
         v=(vl+vr)/2
         for i in range(5):
             x,y=frame.xy(rim[0]+.99,v)

@@ -157,11 +157,6 @@ impl Connector {
     }
 }
 
-struct SiteSurface {
-    bounds: [f64; 4],
-    tiles: Vec<usize>,
-}
-
 pub struct WalkWorld {
     dry: Terrain,
     exterior: Region,
@@ -170,7 +165,6 @@ pub struct WalkWorld {
     pub(crate) connectors: Vec<Connector>,
     doors: Vec<RoomDoor>,
     unavailable: usize,
-    site_surface: Option<SiteSurface>,
     registered_exterior: Option<BTreeMap<FloorKey, Vec<DoorAperture>>>,
     exterior_wall_ranges: BTreeMap<String, std::ops::Range<usize>>,
 }
@@ -194,7 +188,6 @@ impl WalkWorld {
             connectors: Vec::new(),
             doors: Vec::new(),
             unavailable: 0,
-            site_surface: None,
             registered_exterior: doors.exterior,
             exterior_wall_ranges: doors.wall_ranges,
         };
@@ -295,25 +288,12 @@ impl WalkWorld {
             bounds[2] + 400.,
             bounds[3] + 400.,
         ];
-        let tiles = scene.overlay_walk_tiles(bounds);
-        let mut result = Self::with_doors(scene.overlay_walk_surface(bounds, &tiles), site, doors)?;
-        result.site_surface = Some(SiteSurface { bounds, tiles });
-        Ok(result)
+        Self::with_doors(scene.physical_walk_surface(bounds)?, site, doors)
     }
 
-    /// Newly loaded authored decks affect this world only after their real
-    /// support faces arrive. A fixed footprint world does not follow render LOD.
-    pub fn refresh_support(&mut self, scene: &Scene) -> bool {
-        let Some(site) = self.site_surface.as_mut() else {
-            return false;
-        };
-        let tiles = scene.overlay_walk_tiles(site.bounds);
-        if tiles == site.tiles {
-            return false;
-        }
-        self.dry = scene.overlay_walk_surface(site.bounds, &tiles);
-        site.tiles = tiles;
-        true
+    /// The eager authoritative support never changes with streamed visible LOD.
+    pub fn refresh_support(&mut self, _scene: &Scene) -> bool {
+        false
     }
 
     pub fn usable_connections(&self) -> usize {

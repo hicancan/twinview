@@ -71,7 +71,7 @@ def _project(camera, xyz):
 
 def packed_silhouette(camera, directory):
     """Equivalent to preview mesh placement, isolated on black for an ID pass."""
-    from .pack import COARSE, load_pack, read_packed_section, resolve
+    from .pack import COARSE, PHYSICAL_SUPPORT_ONLY, load_pack, read_packed_section, resolve
     manifest, blob = load_pack(Path(directory))
     def section(descriptor):
         return read_packed_section(blob, descriptor)
@@ -86,6 +86,8 @@ def packed_silhouette(camera, directory):
     for local, is_chunk in [(eager, False), *((section(c), True) for c in chunks)]:
         for row in local[3]:
             x, y, z, qx, qy, qz, qw, mesh, building, _, flags, _ = row
+            if flags & PHYSICAL_SUPPORT_ONLY:
+                continue
             if building not in ids or (not is_chunk and flags & COARSE and building in detailed):
                 continue
             (table, v, ix, _), k = resolve(palette, count, local, mesh)

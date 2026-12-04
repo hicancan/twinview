@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 
 from shapely import union_all
@@ -19,6 +19,7 @@ class World:
     shells: list
     placements: list
     report: dict
+    structural_decks: list = field(default_factory=list)
 
 
 def profile_kind(properties, area, name_groups=()):
@@ -108,7 +109,7 @@ def _span_strip(get, part, a, b, left, right, z0, z1):
         part.quad(a0,a1,b1,b0,(a,left),(a,right),(b,right),(b,left))
 
 
-def bridge(way, duplicate, lake, spec, road_z, output, terrain=None):
+def bridge(way, duplicate, lake, spec, road_z, output, terrain=None, *, support_profiles=None):
     if way.hausdorff_distance(duplicate) > .20:
         raise ValueError('the mapped bridge no longer agrees with its verified alignment')
     wet = way.intersection(lake)
@@ -119,24 +120,28 @@ def bridge(way, duplicate, lake, spec, road_z, output, terrain=None):
     dry_z = ((terrain.ground(*way.interpolate(d).coords[0]) for d in (start,end))
              if terrain is not None else (0.,0.))
     first,last = dry_z
-    def graded(d):
+    def graded(d, approach):
         frac=(d-start)/(end-start)
-        return first+(last-first)*frac+road_z+.015+spec['arch_rise_m']*math.sin(math.pi*frac)**2
+        return first+(last-first)*frac+approach+spec['arch_rise_m']*math.sin(math.pi*frac)**2
 
     water_level = terrain.height(*wet.interpolate(.5,normalized=True).coords[0]) if terrain is not None else None
     # A later shared lake datum must not submerge the display deck. Keep dry
     # endpoints fixed, then ease any necessary rise over the dry approaches.
-    lift = 0. if water_level is None else max(
-        0., water_level+spec['deck_thickness_m']+.16-min(graded(s) for s in shore))
-    if lift and min(shore[0]-start,end-shore[1]) < .01:
-        raise ValueError('raised lake bridge requires both mapped dry approaches')
+    def deck_level(approach):
+        lift = 0. if water_level is None else max(
+            0., water_level+spec['deck_thickness_m']+.16-min(graded(s,approach) for s in shore))
+        if lift and min(shore[0]-start,end-shore[1]) < .01:
+            raise ValueError('raised lake bridge requires both mapped dry approaches')
+        def height(d):
+            if not lift:
+                return graded(d,approach)
+            u=min((d-start)/(shore[0]-start), (end-d)/(end-shore[1]), 1.)
+            u=max(0.,u)
+            return graded(d,approach)+lift*u*u*(3.-2.*u)
+        return height,lift
 
-    def z(d):
-        if not lift:
-            return graded(d)
-        u=min((d-start)/(shore[0]-start), (end-d)/(end-shore[1]), 1.)
-        u=max(0.,u)
-        return graded(d)+lift*u*u*(3.-2.*u)
+    z,lift = deck_level(road_z+.015)  # existing appearance; not a physical step
+    physical_z,_ = deck_level(0.)     # registered deck meets the real shore at both ends
 
     def point(d, offset, extra):
         x,y,nx,ny = _path_frame(way,d)
@@ -150,6 +155,25 @@ def bridge(way, duplicate, lake, spec, road_z, output, terrain=None):
     materials = spec['materials']
     count = math.ceil((end-start)/2.5)
     ds = sorted(set([start,end,*shore,*(start+(end-start)*i/count for i in range(1,count))]))
+    if support_profiles is not None:
+        from .physical_support import plane_triangle
+        from shapely import union_all
+        def structural(d,offset):
+            x,y,nx,ny=_path_frame(way,d)
+            # Match the two dry abutments across their width, not just the
+            # centre sample; no anti-z-fighting layer or road paint enters.
+            dz=0.
+            if terrain is not None:
+                t=(d-start)/(end-start)
+                for station,weight,centre_h in ((start,1.-t,first),(end,t,last)):
+                    ex,ey,enx,eny=_path_frame(way,station)
+                    dz+=weight*(terrain.ground(ex+enx*offset,ey+eny*offset)-centre_h)
+            return x+nx*offset,y+ny*offset,physical_z(d)+dz
+        physical=[]
+        for a,b in zip(ds,ds[1:]):
+            aa,ab,ba,bb=structural(a,-deck),structural(a,deck),structural(b,-deck),structural(b,deck)
+            physical.extend((plane_triangle((aa,ba,bb)),plane_triangle((aa,bb,ab))))
+        support_profiles.append({'hole':union_all([p for p,_ in physical]),'faces':tuple(physical)})
     for a, b in zip(ds,ds[1:]):
         strip(a,b,materials['deck'],-deck,deck,-spec['deck_thickness_m'],0)
         strip(a,b,materials['road'],-road,road,.013,.013)
@@ -265,10 +289,11 @@ def layout(layers, local, campus, eager_area, ground, settings, chunk_m, terrain
                                     if boundary_grade else part.positions)
                 dest.uvs += part.uvs
                 dest.ao += part.ao
+    structural_decks=[]
     bridge_report = (bridge(lines[bridge_spec['way']], lines[bridge_spec['approach_check_way']], lake,
-                            bridge_spec, road_z, out, terrain) if bridge_spec else None)
+                            bridge_spec, road_z, out, terrain,support_profiles=structural_decks) if bridge_spec else None)
     return World(faces,shells,props,{'context_count':len(records),'heights':dict(Counter(x['height_basis'] for x in records)),
         'lod_counts':dict(Counter(x['lod'] for x in records)),'panes':len(props),
         'exterior_road_segments':len(lengths),'exterior_centreline_km':sum(lengths.values())/1000.,
         'exterior_rendered_road_area_m2':sum(poly.area for _,poly,_ in road_faces),
-        'bridge':bridge_report,'records':records})
+        'bridge':bridge_report,'records':records},structural_decks)

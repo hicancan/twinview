@@ -15,7 +15,9 @@ from .courtyard import courtyard_surfaces
 from .forecourt import layout as forecourt_layout
 from .gateways import layout as gateway_layout
 from .glazing import partition_glass
-from .ground import lake_relief, surfaces, tiles
+from .ground import TILE_M, lake_relief, surfaces, tiles
+from .road_profiles import append_road_tiles, plan_roads
+from .paving import build_paving
 from .materials import resolve_wall_tones
 from .planting import plant
 from .room_windows import WindowRooms
@@ -23,7 +25,7 @@ from .site_furniture import campus_letter_sign, sign_alphabet, layout as furnitu
 from .sports import layout as sport_layout, tiled_faces
 from .terrain import Terrain
 from .labels import build_labels
-from . import doors, ground_life, world_context
+from . import doors, entry_transitions, ground_life, world_context
 from .pack import COARSE, NONE, Instance, Section, mesh_from, write
 
 CHUNK_M = 128.
@@ -130,8 +132,10 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     for row in apertures:
         if 'entrance' in row:
             exterior_doors[row['building']].append(row)
+    entries = getattr(terrain, 'entry_transitions', {})
     # 1. build every building with a grammar
     built = {}
+    occupied = dict(masses)
     for bid, g in grammars.items():
         if bid not in masses:
             raise SystemExit(f'{bid} has no building_forms masses')
@@ -142,9 +146,13 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         if g.get('shell_profile') == 'mapped-footprint':
             footprint = footprints[bid]
             shells = mapped_shells(bid, footprint, shells, g.get('courtyard_override'))
+        occupied[bid] = list(grammar_mod.occupied_volumes(g,shells,form_ids[bid]))
+        if front:=g.get('terraced_atrium'):
+            from .atrium import occupied_front
+            occupied[bid].extend(occupied_front(front,form_ids[bid],entries[front['entry_transition']]))
         built[bid] = grammar_mod.build(g, records[bid]['properties'], shells, entrances, rooms, vocabulary,
                                        form_ids[bid], mass_labels.get(bid, {}) if label_parts else None,
-                                       window_rooms=window_rooms, storey_resolver=storey_resolver)
+                                       window_rooms=window_rooms, storey_resolver=storey_resolver, entry_transitions=entries)
         if terrain.active and not (g.get('map_clearance') or g.get('mass_finishes')):
             material = g.get('plinth', {}).get('material', 'stone-dark-grey')
             # Keep the decoration on land; no skirt around the lakeside deck or open portal.
@@ -164,9 +172,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
                   for bid, g in grammars.items() if 'courtyard_planting' in g]
     forecourt_path = landscape / 'forecourts.json'
     plaza_entries = load_json(forecourt_path) if forecourt_path.exists() else []
-    forecourt_details = []
-    forecourts, front_beds = forecourt_layout(
-        layers, local, plaza_entries, rules, detail_faces=forecourt_details)
+    forecourts, front_beds = forecourt_layout(layers, local, plaza_entries, rules)
     residence_yards = landscape / 'residence-yards.json'
     residence_beds = []
     if residence_yards.exists():
@@ -250,24 +256,76 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     palette_count = len(palette.meshes)
 
     # 4. eager: ground tiles and every building's coarse mass
-    ground = surfaces(layers, local, rules, area, terrain=terrain) + list(courtyard_surfaces(courtyards, rules)) + forecourts + landscape_parts
+    # A physical flight or ramp owns its footprint before flat surfacing.
+    entry_cuts = tuple(e.ground_cut() for e in entries.values())
+    roads = plan_roads(layers, local, rules, area, reserved_surfaces=entry_cuts)
+    paving = build_paving(layers, local, rules, area, plaza_entries,
+                          carriageway=roads.carriageway, reserved_surfaces=entry_cuts)
+    roads.exclude_walk(paving.footprint)
+    ground = surfaces(layers, local, rules, area, terrain=terrain, separate_owners=True)
+    ground += list(courtyard_surfaces(courtyards, rules)) + landscape_parts
     linework = {(material,z) for material,_,z in landscape_parts if material != 'asphalt'}
+    ground = entry_transitions.cut_skin(ground, entries)
+    physical, covers = {}, {}
     soup = tiles(ground, area.bounds, relief=() if terrain.active else lake_relief(layers, local, rules),
-                 linework=linework, terrain=terrain if terrain.active else None, water=water_surfaces)
-    for (i, j), by_material in sorted(soup.items()):
-        corner = (i * 256., j * 256., 0.)
-        for material, part in sorted(by_material.items()):
+                 linework=linework, terrain=terrain if terrain.active else None, water=water_surfaces,
+                 exact_paving=paving, road_footprint=roads.footprint, physical_patches_out=physical,physical_cover_out=covers)
+    append_road_tiles(physical,roads.tiled(terrain,TILE_M))
+    fabric = roads.footprint
+    if water_surfaces:
+        from shapely import union_all
+        fabric = fabric.difference(union_all([w.polygon for w,_ in water_surfaces]))
+    from .road_profiles import _RoadNormals
+    normals = _RoadNormals(roads,terrain) if roads.bands else None
+    def ground_normal(x,y):
+        from shapely.geometry import Point
+        if normals is not None and roads.footprint.covers(Point(x,y)):
+            return normals.normal(x,y)
+        return terrain.normal(x,y) if terrain.active else (0.,0.,1.)
+    def ground_height(x,y):
+        return (terrain.ground(x,y) if terrain.active else 0.)+roads.surface_offset(x,y)
+    from .ground_seams import ground_meshes
+    region = getattr(terrain, 'region', None)
+    emitted_ground = defaultdict(list) if region is not None else None
+    # Preserve source encoding for independent, non-walkable horizontal
+    # water meshes. A wall may also be used as a land material, so only the
+    # neutral, dedicated water-surface material is bypassed here.
+    water_materials = {'water', rules['layers'].get('waters', 'water')} | {s['water_material'] for s in rules.get('lake_relief',{}).values()
+                                 if isinstance(s,dict) and 'water_material' in s}
+    for center, mesh in ground_meshes(soup, TILE_M, material_ids, fabric=(physical,fabric,covers,ground_height,ground_normal),
+                                     independent_materials=water_materials):
+        eager.instances.append(Instance(palette_count + len(eager.meshes), *center))
+        eager.meshes.append(mesh)
+        if emitted_ground is not None:
+            tile_key = (math.floor(center[0]/TILE_M), math.floor(center[1]/TILE_M))
+            emitted_ground[tile_key].append(mesh.positions + center)
+    if region is not None:
+        from .regional_terrain import context_meshes
+        land_material = rules['layers']['campuses']
+        for corner, part in context_meshes(terrain, soup, land_material,
+                    water_material=rules['layers']['waters'],reserved_surfaces=entry_cuts,
+                    emitted_ground=emitted_ground):
             eager.instances.append(Instance(palette_count + len(eager.meshes), *corner))
-            eager.meshes.append(mesh_from(part, material_ids[material], corner))
+            eager.meshes.append(mesh_from(part, material_ids[part.material], corner))
+    replaced = defaultdict(set)
+    for entry in entries.values():
+        # Tight local origin keeps small tread nosings and riser heights precise.
+        base = base_z[entry.owner]
+        corner = (*entry.frame.xy(entry.toe, (entry.left+entry.right)*.5), base)
+        eager.instances.append(Instance(palette_count + len(eager.meshes), *corner))
+        eager.meshes.append(mesh_from(entry.pieces(base, terrain=terrain), material_ids[entry.material], corner))
+        for fid in entry.replace_forms:
+            replaced[entry.owner].update(form_ids[entry.owner][fid])
     facade_cuts = defaultdict(list)
     for bid in building_ids:
         if bid not in masses:
             continue
         g = grammars.get(bid, {})
-        coarse = coarse_parts(masses[bid], g.get('wall', 'tile-white'), g.get('roof', {}).get('material', 'roof-membrane'),
+        body = [m for m in masses[bid] if m not in replaced[bid]]
+        coarse = coarse_parts(body, g.get('wall', 'tile-white'), g.get('roof', {}).get('material', 'roof-membrane'),
                               clearance_soffit=g.get('map_clearance', False))
         if rows := exterior_doors.get(bid):
-            candidate = coarse_parts(masses[bid], g.get('wall', 'tile-white'),
+            candidate = coarse_parts(body, g.get('wall', 'tile-white'),
                                      g.get('roof', {}).get('material', 'roof-membrane'),
                                      clearance_soffit=g.get('map_clearance', False),
                                      preserve_openings=True)
@@ -318,7 +376,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     def chunk_at(x, y):
         key = (math.floor(x / CHUNK_M), math.floor(y / CHUNK_M))
         return chunks.setdefault(key, {'section': Section(), 'buildings': set(), 'content': set()})
-    for groups in (tiled_faces(sports.faces + flower_faces + forecourt_details, CHUNK_M,
+    for groups in (tiled_faces(sports.faces + flower_faces, CHUNK_M,
                                 terrain if terrain.active else None), exterior.faces):
         for (i,j), parts in sorted(groups.items()):
             cx,cy=(i+.5)*CHUNK_M,(j+.5)*CHUNK_M
@@ -406,8 +464,22 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         frame, leaf = material_ids[door_style['frame']], material_ids[door_style['leaf']]
         manifest['doors'] = {'format': doors.FORMAT, 'materials': {'frame': frame, 'leaf': leaf},
                              'apertures': apertures}
+    from .physical_support import append_support
+    # Author-identified physical domain only; the visual meshes and material
+    # stack above have no role in foot support even before close details load.
+    context_solids=[local(shape(f['geometry'])) for f in layers.get('context_buildings',())
+                    if float(f['properties'].get('min_height_m',0.) or 0.)<=0]
+    # Mapped survey envelopes explicitly retired by an entry are not solids.
+    occupied={bid:[v for v in body if v not in replaced.get(bid,())] for bid,body in occupied.items()}
+    manifest['ground_support']=append_support(eager,palette_count,terrain=terrain,area=area,
+        authored_flat=campus,water=water_surfaces,records=records,footprints=footprints,masses=occupied,
+        apertures=[a for a in apertures if a['id'] not in held_doors],entries=entries,bases=base_z,
+        bridges=exterior.structural_decks,context=context_solids,
+        authored_water=(local(shape(f['geometry'])) for f in layers.get('waters',())))
     if terrain.active:
         manifest['vertical_datum'] = terrain.datum
+        if region := getattr(terrain, 'region', None):
+            manifest['regional_terrain'] = region.report()
     if labels:
         inverse = lambda x, y: to_wgs(x + origin[0], y + origin[1])
         manifest['labels'] = build_labels(layers, local=local, to_wgs=inverse,

@@ -91,8 +91,33 @@ def seeded(text: str) -> float:
     return int(hashlib.sha256(text.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
 
 
+def volume_finish(grammar, base, top):
+    return next((spec for spec in grammar.get('mass_finishes', ())
+                 if all(abs(u-v)<.005 for u,v in zip(spec['interval_m'],(base,top),strict=True))),None)
+
+
+def occupied_volumes(grammar, masses, form_ids=None):
+    """Source volumes that represent building bodies, not stairs, canopies or paint.
+
+    An entry envelope can overlap an at-grade approach as a survey drawing
+    primitive without being an occupied wall. Resolve these authored roles
+    before either generating facades or subtracting bodies from the terrain.
+    """
+    if grammar.get('gym') or grammar.get('residence'):
+        return masses  # independently authored mass/roof sections, at their own elevations
+    solids=[(poly,base,top) for poly,base,top in masses
+            if top-base>=CAP_M or volume_finish(grammar,base,top)]
+    if step:=grammar.get('stepped_hall'):
+        from .public_halls import stepped_hall
+        solids=stepped_hall(solids,step)
+    if front:=grammar.get('terraced_atrium'):
+        from .atrium import mapped_shells
+        solids=mapped_shells(front,form_ids or {})
+    return solids
+
+
 def build(grammar: dict, record: dict, masses: list, entrances: dict, rooms: list, vocabulary: dict,
-          form_ids: dict | None = None, observation_parts: dict | None = None, *, window_rooms=None, storey_resolver=None) -> Built:
+          form_ids: dict | None = None, observation_parts: dict | None = None, *, window_rooms=None, storey_resolver=None, entry_transitions=None) -> Built:
     """record: the map's building properties; masses: [(Polygon, base, top)] from building_forms in campus metres."""
     if 'residence' in grammar:
         from .residence import build as build_residence
@@ -106,21 +131,12 @@ def build(grammar: dict, record: dict, masses: list, entrances: dict, rooms: lis
         else: raise ValueError(f"unknown sports hall profile {gym['kind']}")
         return out
     wall = grammar.get('wall', 'tile-white')
-    def finish_for(base, height):
-        return next((spec for spec in grammar.get('mass_finishes', ())
-                     if all(abs(u-v) < .005 for u, v in
-                            zip(spec['interval_m'], (base, height), strict=True))), None)
-
-    # An explicitly finished suspended slab is a volume at its actual level,
-    # even if thinner than the generic decorative-cap cutoff.
-    solids = [(g, b, t) for g, b, t in masses if t - b >= CAP_M or finish_for(b, t)]
-    if step := grammar.get('stepped_hall'):
-        from .public_halls import stepped_hall
-        solids = stepped_hall(solids, step)
+    finish_for = lambda base,top: volume_finish(grammar,base,top)
+    solids = occupied_volumes(grammar,masses,form_ids)
     if front := grammar.get('terraced_atrium'):
-        from .atrium import mapped_shells, assemble
-        solids = mapped_shells(front, form_ids or {})
-        assemble(out, front, form_ids or {}, rooms, wall, signs)
+        from .atrium import assemble
+        assemble(out, front, form_ids or {}, rooms, wall, signs,
+                 transition=(entry_transitions or {})[front['entry_transition']])
     top = max(t for _, _, t in solids)
     levels = int(record.get('levels', 1))
     floors = (storey_resolver or storeys)(grammar, levels, top, authored=record.get('storey_heights_m'))
