@@ -92,8 +92,10 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
   const input = camera.bind(bindInput);
   function prepare() {
     measure();
-    if (!sceneJSON) {
-      sceneJSON = walking?.camera ?? camera.model(size);
+    // Internal replay harness only. Public attach never sets this environment hook.
+    const replay = env.replayCamera?.();
+    if (!sceneJSON || (replay != null && replay !== sceneJSON)) {
+      sceneJSON = replay ?? walking?.camera ?? camera.model(size);
       toScreen = projection(JSON.parse(sceneJSON),size.cssW,size.cssH);
     }
   }
@@ -181,7 +183,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       }
       routeView();
       // The caller can call setCamera 120 times/s, but this is the only work site.
-      viewer.frame(sceneJSON,time,Math.max(0,(now-started)/1000));
+      viewer.frame(sceneJSON,time,env.replayTimeSeconds ?? Math.max(0,(now-started)/1000));
       drawnJSON = sceneJSON;
       publishWalk(walkingFrame);
       if (dead) return;
