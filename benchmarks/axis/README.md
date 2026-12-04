@@ -121,7 +121,15 @@ Copernicus GLO-30 regional grid. The source extents are DEM peak components,
 not map placename markers; the fixture records how they were selected. With
 the compiled regional pack, fit an oblique overview above 500 m and independently
 check the entire sampled footprints, campus extent, terrain-only line of sight
-to the packed peaks, and actual packed altitude at each DEM reference point:
+to the packed peaks, and actual packed altitude at each DEM reference point.
+The expanded 25 m contour retains the surrounding shoulders, including the
+part of Ding Shan outside its summit-search window:
+
+```sh
+python benchmarks/axis/overview_source.py --map "$MAP" --check benchmarks/axis/xianlin-overview.json
+```
+
+Then capture the overview:
 
 ```sh
 render --data "$DATA" --overview benchmarks/axis/xianlin-overview.json \

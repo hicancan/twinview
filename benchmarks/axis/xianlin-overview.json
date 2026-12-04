@@ -16,7 +16,11 @@
     "terrain_sidecar_sha256": "a419e3e93381a17583bffcb30cef5482b2580c3ae535c4e08753a4a94f7ae55a",
     "regional_grid_sha256": "5705122248afb8035ab4de90b628d09ca34fd1567a52a1115865c9208481ec17",
     "regional_grid_step_m": 32,
-    "campus_layer_sha256": "eee97d5012d64c6ec11294f194b64442dcf48ff1bc72758eb40e77378f55c083",
+    "authored_layer_sha256": {
+      "campuses": "eee97d5012d64c6ec11294f194b64442dcf48ff1bc72758eb40e77378f55c083",
+      "places": "197e2bd6ca9d7d331593da486f32c1f3e41767e2a9a5eef510fa809ec057ac03",
+      "greens": "a71d414719756ed3922087efad4d61eb2b0dee844949afdfdced549309939db6"
+    },
     "regional_dsm": {
       "product": "Copernicus GLO-30 Public DSM",
       "url": "https://copernicus-dem-30m.s3.eu-central-1.amazonaws.com/Copernicus_DSM_COG_10_N32_00_E118_00_DEM/Copernicus_DSM_COG_10_N32_00_E118_00_DEM.tif",
@@ -26,36 +30,38 @@
       "attribution": "produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved",
       "notice": "The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30"
     },
-    "footprint_definition": "Bounding extent around 4-connected grid cells within 10 m of each sampled maximum, expanded by half a 32 m cell. Ding search at most 300 m from 周边/丁山 in places.geojson. Yang search restricted to the authored 羊山公园 greens polygon 仙林/greens/267; the park entrance and POI label are not summit evidence."
+    "footprint_definition": "Unclipped 4-connected component within 25 m of each measured summit, expanded by half a grid cell to cover hill shoulders. Summit search: 300 m radius of 周边/丁山; 羊山 uses the authored park polygon 仙林/greens/267. A natural hill does not have a cadastral boundary."
   },
   "footprints": [
     {
       "name": "丁山",
       "bounds_m": [
-        -1008,
-        -240,
-        -624,
-        48
+        -1392.0,
+        -400.0,
+        -528.0,
+        80.0
       ],
       "source_peak_xy_m": [
         -928,
         -160
       ],
-      "source_peak_orthometric_m": 67.8
+      "source_peak_orthometric_m": 67.8,
+      "source_connected_samples": 180
     },
     {
       "name": "羊山",
       "bounds_m": [
-        1040,
-        -240,
-        1168,
-        -16
+        816.0,
+        -464.0,
+        1264.0,
+        112.0
       ],
       "source_peak_xy_m": [
         1120,
         -160
       ],
-      "source_peak_orthometric_m": 79.2
+      "source_peak_orthometric_m": 79.2,
+      "source_connected_samples": 114
     }
   ]
 }
