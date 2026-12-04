@@ -145,3 +145,14 @@ def test_dry_fabric_keeps_real_water_wall_opening_and_raised_landing_separate():
                       grades(t[:,0],t[:,1])+(.17 if kind==mats['stair'] else 0.))
             np.testing.assert_allclose(t[:,2],expected,atol=.004,rtol=0)
     assert min(abs(t[:,0].min()-256.) for t in faces[1])==0.
+
+
+def test_nonwalkable_water_keeps_its_exact_existing_wire_geometry():
+    from twinview_compile.pack import mesh_from
+    water=tripart('water',[((358.615,9.871,-13.412),(368.171,11.459,-13.412),(353.54,18.76,-13.412))])
+    corner=(256.,0.,0.)
+    source=Section([mesh_from(water,0,corner)],[Instance(0,*corner)])
+    packed=Section()
+    for center,m in ground_meshes({(1,0):{'water':water}},256.,{'water':0},independent_materials={'water'}):
+        packed.meshes.append(m);packed.instances.append(Instance(0,*center))
+    assert encode(source)==encode(packed)
