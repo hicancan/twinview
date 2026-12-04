@@ -38,10 +38,11 @@ test('a real Worker inflates the only eager input, transfers all 11 fields, and 
   while(received.length<3&&!failure)await sleep(3);
   assert.equal(failure,undefined);assert.deepEqual(received[2].fields[0],bytes(5));
   assert.equal(JSON.parse(received[2].header).threadId,JSON.parse(first.header).threadId);
-  // Discard an unneeded tile, then revisit it without duplicate or stale credits.
-  channel.ack(1,true);channel.ack(2);
-  channel.run([1],tiles[1]);while(received.length<4&&!failure)await sleep(3);
-  assert.equal(failure,undefined);assert.equal(received[3].id,1);
+  channel.ack(1);channel.ack(2);
+  // An already-baked tile cannot be submitted again; duplicate credits or
+  // uncommitted gaps would desynchronize the producer's building roof state.
+  channel.run([1],tiles[1]);while(!failure)await sleep(3);
+  assert.match(String(failure),/repeated/);
 });
 test('invalid compressed eager fails in the worker before presentation and closes the channel',{timeout:4000},async()=>{
   const s=setup();try{

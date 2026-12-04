@@ -70,7 +70,7 @@ export function geometryChannel(worker) {
     eager: (raw,bytes) => ask({kind:'eager',raw,bytes},'eager',[bytes.buffer]),
     palette: bytes => ask({kind:'palette',bytes},'palette',[bytes.buffer]),
     run: (ids,bytes) => send({kind:'run',ids,bytes},[bytes.buffer]),
-    ack: (id,discard=false) => send({kind:'ack',id,discard}),
+    ack: id => send({kind:'ack',id}),
     subscribe(item,error) { listener = {item,error}; if (terminal) error(terminal); },
     dispose() { stop(Error('Geometry Worker disposed'),false); },
   };
@@ -132,10 +132,8 @@ export function detailStream({viewer,reader,manifest,channel,onInstall,onError,n
     const start=now();let work=0;
     while(received.length && work<4*1024*1024 && now()-start<4){
       const t=received[0];
-      if (!t.begun && !visible.has(t.id)) {
-        received.shift(); reserved-=manifest.chunks[t.id].length; requested.delete(t.id);
-        channel.ack(t.id,true); scheduled=false; plan(); continue;
-      }
+      // Once baked the producer has advanced its roof/metadata caches. Always
+      // commit these packets in order, even if the camera has just moved.
       if(!t.begun){viewer.begin_detail(t.id,t.header);t.begun=true;}
       while(t.kind<t.fields.length && t.offset===t.fields[t.kind].length){t.kind++;t.offset=0;}
       if(t.kind===t.fields.length){

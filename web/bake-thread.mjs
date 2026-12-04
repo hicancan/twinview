@@ -76,7 +76,6 @@ export function runBaker(initSync, DetailBaker, port = self) {
       }
       case 'ack':
         if (phase !== 'details' || !outstanding.delete(m.id)) break;
-        if (m.discard) known.delete(m.id);
         void pump(); return;
     }
     throw Error(`Unexpected ${m.kind} while geometry worker is ${phase}`);

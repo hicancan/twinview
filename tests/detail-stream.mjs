@@ -41,3 +41,18 @@ test('an unexpected duplicate detail reply is terminal',async()=>{
   const r=rig();r.stream.request('cam');await flush();r.ready();await flush();r.send();r.send();r.stream.drain();
   assert.match(r.error(),/repeated/);assert.ok(!r.calls.includes('finish'));
 });
+test('camera changes discard stale HTTP results but commit every packet already baked in order',async()=>{
+  const palette={length:4},chunk={offset:4,length:7};
+  let resolveWire,item,latest=[],requests=0,runs=0,acks=[];
+  const installed=[];
+  const channel={dispose(){},subscribe(fn){item=fn;},palette:async()=>{},ack:id=>acks.push(id),run(){runs++;}};
+  const stream=detailStream({viewer:{needed:()=>latest,begin_detail:id=>installed.push(['begin',id]),finish_detail:()=>installed.push(['finish'])},
+    reader:{wireRun:async([s])=>{if(s===palette)return new Uint8Array(4);requests++;return new Promise(r=>resolveWire=()=>r(new Uint8Array(7)));}},
+    manifest:{palette,chunks:[chunk]},channel,onInstall:id=>installed.push(id),onError:e=>assert.fail(e),now:()=>0});
+  latest=[0];stream.request('a');await flush();assert.equal(requests,1);
+  latest=[];stream.request('b');resolveWire();await flush();assert.equal(runs,0);
+  latest=[0];stream.request('c');await flush();assert.equal(requests,2);resolveWire();await flush();
+  assert.equal(runs,1);latest=[];stream.request('d');
+  item({id:0,header:'{}',fields:Array.from({length:5},()=>new Uint8Array()),strides:[48,4,48,44,36]});
+  stream.drain();assert.deepEqual(installed,[['begin',0],['finish'],0]);assert.deepEqual(acks,[0]);stream.dispose();
+});
