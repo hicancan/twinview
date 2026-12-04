@@ -14,7 +14,7 @@ terrain attribution are supplied by the caller instead of shipped as a dataset.
 Run the compiler tests from the repository root:
 
 ```sh
-uv run --project compile --locked python -m unittest discover -s compile/tests -v
+uv run --project compile --locked python -m pytest compile/tests
 ```
 
 The repository's AGPL-3.0 license applies.
