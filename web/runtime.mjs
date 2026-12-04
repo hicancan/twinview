@@ -30,11 +30,12 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
   const buildings = Object.freeze([...manifest.buildings]), rooms = Object.freeze([...manifest.rooms]);
   const buildingIndex = new Map(buildings.map((id,i)=>[id,i]));
   const roomIndex = new Map(rooms.map((id,i)=>[id,i]));
-  const loaded = [], listeners = new Set(), samples = [];
+  const listeners = new Set(), samples = [], pendingPresentedIds = new Set();
+  let legacyLoadedCount = 0;
   const started = env.epoch ?? env.now();
   let time = new Date().toISOString(), sceneJSON, toScreen, size, prior = null, fps = null, lastSample = -Infinity;
   let lastStats = null, first = null, firstDetail = null, drawnJSON, error = null;
-  let requestId, dead = false, presentedId = null;
+  let requestId, dead = false;
   let frameIntervalMs = null, frameBuildMs = null;
   const resetTiming = () => {
     samples.length=0; prior=null; fps=null; lastSample=-Infinity;
@@ -143,7 +144,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
     lastStats = Object.freeze({
       fps:fps?.fps ?? null,p95FrameMs:fps?.p95_frame_ms ?? null,
       sampleFrames:fps?.sample_frames ?? 0,backend,adapter,variant,
-      chunksLoaded:detailResidency?.residentCount ?? loaded.length,chunksTotal:manifest.chunks.length,packMode:transport.mode,
+      chunksLoaded:detailResidency?.residentCount ?? legacyLoadedCount,chunksTotal:manifest.chunks.length,packMode:transport.mode,
       detailResidency:detailResidency ? Object.freeze(detailResidency) : null,
       packRequests:transport.requests,sceneBytes:transport.bytes,
       firstFrameMs:first,firstDetailMs:firstDetail,
@@ -158,8 +159,8 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
   }
   const detail = detailStream({viewer,reader,manifest,channel,now:env.now,engaged:()=>input?.engaged?.() ?? false,
     onError:e=>{error=e;},onInstall:id=>{
-      loaded.push(id);
-      if(firstDetail===null && presentedId===null && drawnJSON && viewer.detail_in_view(id,drawnJSON)) presentedId=id;
+      if (!detail.residency) legacyLoadedCount++;
+      if (firstDetail===null) pendingPresentedIds.add(id);
     }});
   function draw(now, initial = false) {
     if (dead) return;
@@ -202,9 +203,13 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       if (dead) return;
       labelDepth.tick();
       if (initial) return;
-      if (presentedId !== null && firstDetail === null && viewer.detail_in_view(presentedId,drawnJSON)) {
-        firstDetail = now-started;
-        presentedId = null;
+      if (firstDetail === null && pendingPresentedIds.size) {
+        // The camera or residency can change between installation and the
+        // next frame. Do not hold a stale first-detail candidate forever.
+        for (const id of pendingPresentedIds) {
+          if (viewer.detail_in_view(id,drawnJSON)) { firstDetail=now-started; break; }
+        }
+        pendingPresentedIds.clear();
       }
       if (!visible) {
         resetTiming();
