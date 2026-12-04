@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
 from .mesh import Part, box
@@ -109,7 +109,7 @@ class Transition:
         # the flight or a route through its sides.
         return self.frame.poly(self.toe+.05,self.left,self.upper,self.right)
 
-    def pieces(self, base):
+    def pieces(self, base, *, terrain=None):
         """One exterior object, with upward faces (dry support) and visible risers.
 
         Weld each station to the preceding one. Only exposed side and front faces,
@@ -145,6 +145,27 @@ class Transition:
                 strip(a,a+self.bevel,lip,z)
                 strip(a+self.bevel,self.toe+(i+1)*self.run,z,z)
         strip(self.upper-self.landing,self.upper,self.floor,self.floor)
+        if terrain is not None and terrain.active:
+            # The existing outer stair cheek stops against soil, not in midair.
+            # Only vertical faces from base down to the actual terrain are added;
+            # never add a cap, enlarge the footprint or close the portal behind it.
+            for v, reverse in ((left,False),(right,True)):
+                line=LineString([self.frame.xy(self.toe,v),self.frame.xy(self.upper,v)])
+                nodes=terrain.edge_points(line)
+                for (x,y),(xx,yy) in zip(nodes,nodes[1:]):
+                    u=x*self.frame.u[0]+y*self.frame.u[1]
+                    w=xx*self.frame.u[0]+yy*self.frame.u[1]
+                    h=terrain.ground(x,y)-base; k=terrain.ground(xx,yy)-base
+                    if min(h,k) >= -1e-6: continue
+                    if max(h,k)>0:
+                        crossing=u+(w-u)*h/(h-k)
+                        if h>0: u,h=crossing,0.
+                        else: w,k=crossing,0.
+                    boundary=[(u,v,h),(w,v,k),(w,v,0.),(u,v,0.)]
+                    if abs(h)<1e-6: boundary=boundary[:3]
+                    elif abs(k)<1e-6: boundary=[boundary[0],boundary[1],boundary[3]]
+                    if reverse: boundary.reverse()
+                    face(boundary)
         return out
 
 
