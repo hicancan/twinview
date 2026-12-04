@@ -250,7 +250,6 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
             palette.meshes.append(mesh_from(part, material_ids[material], palette=True))
     palette_count = len(palette.meshes)
 
-    entry_cuts = ()  # filled by physical-entry ownership when that layer is present
     # 4. eager: ground tiles and every building's coarse mass
     # A physical flight or ramp owns its footprint before flat surfacing.
     entry_cuts = tuple(e.ground_cut() for e in entries.values())
@@ -262,19 +261,39 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     ground += list(courtyard_surfaces(courtyards, rules)) + landscape_parts
     linework = {(material,z) for material,_,z in landscape_parts if material != 'asphalt'}
     ground = entry_transitions.cut_skin(ground, entries)
+    physical, covers = {}, {}
     soup = tiles(ground, area.bounds, relief=() if terrain.active else lake_relief(layers, local, rules),
                  linework=linework, terrain=terrain if terrain.active else None, water=water_surfaces,
-                 exact_paving=paving, road_footprint=roads.footprint)
-    append_road_tiles(soup,roads.tiled(terrain, TILE_M))
+                 exact_paving=paving, road_footprint=roads.footprint, physical_patches_out=physical,physical_cover_out=covers)
+    append_road_tiles(physical,roads.tiled(terrain,TILE_M))
+    fabric = roads.footprint
+    if water_surfaces:
+        from shapely import union_all
+        fabric = fabric.difference(union_all([w.polygon for w,_ in water_surfaces]))
+    from .road_profiles import _RoadNormals
+    normals = _RoadNormals(roads,terrain) if roads.bands else None
+    def ground_normal(x,y):
+        from shapely.geometry import Point
+        if normals is not None and roads.footprint.covers(Point(x,y)):
+            return normals.normal(x,y)
+        return terrain.normal(x,y) if terrain.active else (0.,0.,1.)
+    def ground_height(x,y):
+        return (terrain.ground(x,y) if terrain.active else 0.)+roads.surface_offset(x,y)
     from .ground_seams import ground_meshes
-    for center, mesh in ground_meshes(soup, TILE_M, material_ids):
+    region = getattr(terrain, 'region', None)
+    emitted_ground = defaultdict(list) if region is not None else None
+    for center, mesh in ground_meshes(soup, TILE_M, material_ids, fabric=(physical,fabric,covers,ground_height,ground_normal)):
         eager.instances.append(Instance(palette_count + len(eager.meshes), *center))
         eager.meshes.append(mesh)
-    if region := getattr(terrain, 'region', None):
+        if emitted_ground is not None:
+            tile_key = (math.floor(center[0]/TILE_M), math.floor(center[1]/TILE_M))
+            emitted_ground[tile_key].append(mesh.positions + center)
+    if region is not None:
         from .regional_terrain import context_meshes
         land_material = rules['layers']['campuses']
         for corner, part in context_meshes(terrain, soup, land_material,
-                    water_material=rules['layers']['waters'],reserved_surfaces=entry_cuts):
+                    water_material=rules['layers']['waters'],reserved_surfaces=entry_cuts,
+                    emitted_ground=emitted_ground):
             eager.instances.append(Instance(palette_count + len(eager.meshes), *corner))
             eager.meshes.append(mesh_from(part, material_ids[part.material], corner))
     replaced = defaultdict(set)

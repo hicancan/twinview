@@ -307,11 +307,11 @@ def tie_regional_water(terrain, partition, *, protected=()):
     terrain.region.water=partition
 
 
-def _covered(parts):
+def _covered(positions):
     """Actual existing emitted triangle footprints, not a second approximation."""
     geometries=[]
-    for part in parts.values():
-        a=np.asarray(part.arrays()[0],dtype=float).reshape(-1,3,3)[:,:,:2]
+    for xyz in positions:
+        a=np.asarray(xyz,dtype=float).reshape(-1,3,3)[:,:,:2]
         if not len(a):
             continue
         u,v=a[:,1]-a[:,0],a[:,2]-a[:,0]
@@ -321,7 +321,7 @@ def _covered(parts):
     return union_all(geometries)
 
 
-def context_meshes(terrain, soup, material, *, water_material='water', reserved_surfaces=()):
+def context_meshes(terrain, soup, material, *, water_material='water', reserved_surfaces=(), emitted_ground=None):
     """One fill per missing region, containing no overlapping campus base faces."""
     from .ground import TILE_M
     region=terrain.region
@@ -343,8 +343,11 @@ def context_meshes(terrain, soup, material, *, water_material='water', reserved_
     for i in range(int(l//TILE_M),int(r//TILE_M)):
         for j in range(int(b//TILE_M),int(t//TILE_M)):
             patch=box(i*TILE_M,j*TILE_M,(i+1)*TILE_M,(j+1)*TILE_M)
-            if (i,j) in soup:
-                patch=patch.difference(_covered(soup[i,j]))
+            if emitted_ground is not None:
+                occupied = emitted_ground.get((i,j),())
+            else:
+                occupied = (p.arrays()[0] for p in soup.get((i,j),{}).values())
+            patch=patch.difference(_covered(occupied))
             if not reserved.is_empty:
                 patch=patch.difference(reserved)
             dest=part_for((i+.5)*TILE_M,(j+.5)*TILE_M)

@@ -7,7 +7,7 @@ import numpy as np
 from .pack import mesh_from
 
 
-def ground_meshes(soup, tile_m, material_ids):
+def ground_meshes(soup, tile_m, material_ids, *, fabric=None):
     """Encode one exact, power-of-two XYZ lattice over all ground tiles.
 
     Per-material bounds otherwise produce different decoded metres for the
@@ -16,21 +16,42 @@ def ground_meshes(soup, tile_m, material_ids):
     """
     out = []
     extent = 0.
-    for (i,j), materials in sorted(soup.items()):
+    by_tile={}
+    for i,j in sorted(set(soup) | (set(fabric[0]) if fabric else set())):
+        materials=soup.get((i,j),{})
         xy = (tile_m*(i+.5),tile_m*(j+.5))
         meshes = [mesh_from(part,material_ids[name],(*xy,0.)) for name,part in sorted(materials.items())]
-        z_min = min(m.positions[:,2].min() for m in meshes)
-        z_max = max(m.positions[:,2].max() for m in meshes)
+        ordinary = [mesh_from(part,material_ids[name],(*xy,0.)) for name,part in
+                    sorted((fabric[0].get((i,j),{}) if fabric else {}).items()) if len(part)]
+        if not ordinary and not meshes:continue
+        z_min = min(m.positions[:,2].min() for m in [*meshes,*ordinary])
+        z_max = max(m.positions[:,2].max() for m in [*meshes,*ordinary])
         base = round((z_min+z_max)*.5)
-        for m in meshes:
+        for m in [*meshes,*ordinary]:
             m.positions[:,2] -= base
             extent = max(extent,float(np.abs(m.positions).max()))
-            out.append(((*xy,float(base)),m))
-    if not out:
+        center=(*xy,float(base))
+        out.extend((center,m) for m in meshes)
+        if ordinary:by_tile[(i,j)]=[(center,m) for m in ordinary]
+    if not out and not by_tile:
         return
-    node_edges(out)
+    if out:node_edges(out)
     scale = 2.**ceil(log2(max(extent / 32767.,2.**-16)))
-    for center,mesh in out:
+    from .ground_lattice import orient_lattice
+    if out:orient_lattice(out,scale)
+    if fabric:
+        from .ground_fabric import fabric_meshes
+        out.extend(fabric_meshes(by_tile,tile_m,*fabric[1:],scale))
+    # The one-sheet assembly does not add a second draw to a material
+    # already present in the ordinary cells of this eager tile.
+    from collections import defaultdict
+    groups=defaultdict(list)
+    for center,m in out:groups[center,m.material].append(m)
+    for (center,mat),parts in sorted(groups.items()):
+        mesh=parts[0]
+        if len(parts)>1:
+            for attr in ('positions','normals','uvs','ao'):
+                setattr(mesh,attr,np.concatenate([getattr(q,attr) for q in parts]))
         mesh.position_step_m = scale
         yield center,mesh
 

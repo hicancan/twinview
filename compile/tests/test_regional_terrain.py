@@ -184,3 +184,15 @@ def test_confirmed_shores_ignore_artificial_zero_area_subtraction_edges(tmp_path
     wet=replace(wet,wet=wet.wet.union(box(11,-61.,11.0000000003,25.)))
     tie_regional_water(t,wet)
     assert t.ground(11.2,-7)==pytest.approx(-8.4,abs=1.e-7)
+
+def test_context_respects_fabric_output_not_only_preassembly_soup(tmp_path):
+    terrain = fixture()
+    extend(terrain, field(source(tmp_path)))
+    # Output from the road fabric is not present in the separate preassembly soup.
+    tri = np.asarray(((8, 8, 0), (21, 8, 0), (8, 25, 0)), dtype=float)
+    parts = context_meshes(terrain, {}, 'grass', emitted_ground={(0, 0): [tri]})
+    filled = union_all([Polygon(face[:, :2]) for _, part in parts
+                        for face in np.asarray(part.arrays()[0]).reshape(-1, 3, 3)])
+    reserved = Polygon(tri[:, :2])
+    assert filled.intersection(reserved).area < 1.e-6
+    assert filled.union(reserved).symmetric_difference(terrain.domain).area < 1.e-6
