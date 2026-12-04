@@ -154,7 +154,6 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
     try {
       camera.tick(now);
       if (dead) return;
-      detail.drain();
       const walkingFrame=stepWalking(now);
       if (dead) return;
       prepare();
@@ -203,6 +202,9 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       }
       notify(now);
       detail.request(drawnJSON);
+      // The camera, visible frame and consumer callbacks get first use of the
+      // frame. Charge that work against its rAF timestamp before any upload.
+      detail.drain(now);
       if (!dead) requestId = env.raf(draw);
     } catch(e) {
       if (initial) throw e;

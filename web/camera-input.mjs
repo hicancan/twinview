@@ -26,15 +26,36 @@ export function bindCameraInput(canvas, recognizer, {read,apply,interrupt,end,cl
   {interactive=true, now=()=>performance.now(), report=error=>console.error(error)}={}) {
   const doc=canvas.ownerDocument, owner=doc.defaultView ?? window;
   const events=new AbortController(), opts={signal:events.signal}, captured=new Set(), originals=new Map();
+  // These sets represent live physical or explicitly injected controls. Camera
+  // easing, autonomous walking and idle controller samples are not held input.
+  const contacts=new Set(), keys=new Set(), keyNames=new Map();
+  let pulseUntil=-Infinity;
   const callbacks=new Set(), oldAction=canvas.style.touchAction, oldTab=canvas.getAttribute('tabindex');
   let dirty=false, active=false, disposed=false, serial=0, generation=0, gamepadIndex=null, wheelPolicy='auto';
   let settings=JSON.parse(recognizer.settings()), heightSource=null, gyro=false, screenAngle=null;
   const rect=()=>canvas.getBoundingClientRect();
   const local=e=>{const r=rect();return [e.clientX-r.left,e.clientY-r.top];};
   const on=(src,name,fn,extra)=>src.addEventListener(name,fn,{...opts,...extra});
-  function push(data, at=now()) {
+  function push(data, at=now(), live=true) {
     if (disposed) return false;
     const ok=recognizer.push(JSON.stringify(data),at);
+    if (ok && live) {
+      if (data.type==='cancel') {
+        contacts.clear();keys.clear();keyNames.clear();pulseUntil=-Infinity;
+      } else if (data.type==='pointer') {
+        if (data.phase==='down') contacts.add(data.id);
+        if (data.phase==='up'||data.phase==='cancel') contacts.delete(data.id);
+      } else if (data.type==='key') {
+        if (!data.pressed) keys.delete(data.key);
+        else if (data.key.startsWith('Arrow') || data.key==='ZoomIn' || data.key==='ZoomOut' ||
+            (!data.key.startsWith('Shift') && (walkActive?.() || (walkWeight?.() ?? heightSource?.() ?? 0)>0)))
+          keys.add(data.key);
+      } else if ((data.type==='scroll'||data.type==='relativeLook') && data.delta.some(v=>v!==0)) {
+        // Wheel and pointer lock have no matching "up". Match the recognizer's
+        // wheel quiet period, measured at delivery, not at a replay timestamp.
+        pulseUntil=now()+100;
+      }
+    }
     dirty ||= ok;
     return ok;
   }
@@ -43,7 +64,7 @@ export function bindCameraInput(canvas, recognizer, {read,apply,interrupt,end,cl
   }
   function reset() {
     const ids=[...captured];captured.clear();ids.forEach(release);
-    originals.clear();
+    originals.clear(); contacts.clear(); keys.clear(); keyNames.clear(); pulseUntil=-Infinity;
     generation++;
     recognizer.reset();
     active=false;dirty=true;
@@ -68,7 +89,7 @@ export function bindCameraInput(canvas, recognizer, {read,apply,interrupt,end,cl
       if (originals.size>32)originals.delete(originals.keys().next().value);
     }
     push({type:'pointer',id:e.pointerId>>>0,device:e.pointerType==='touch'?'touch':e.pointerType==='pen'?'pen':'mouse',
-      phase,point:local(e),modifiers:{rotate:e.button===2||e.ctrlKey,shift:e.shiftKey},token},clock(e));
+      phase,point:local(e),modifiers:{rotate:e.button===2||e.ctrlKey,shift:e.shiftKey},token},clock(e),e.isTrusted!==false || phase==='up' || phase==='cancel');
     if (phase==='up'||phase==='cancel') {
       captured.delete(e.pointerId);
       release(e.pointerId);
@@ -77,14 +98,21 @@ export function bindCameraInput(canvas, recognizer, {read,apply,interrupt,end,cl
   function key(e,pressed) {
     if (pressed && (e.metaKey || e.altKey || e.ctrlKey)) return;
     const zoom=e.key==='+'||e.key==='=' ? 'ZoomIn' : e.key==='-' ? 'ZoomOut' : null;
-    const code=codeMap.has(e.code) ? e.code : zoom;
+    // The symbol can change before keyup (e.g. Minus then Shift). Release
+    // the original logical key and don't cancel a second physical zoom key.
+    const code=(!pressed && keyNames.get(e.code)) || (codeMap.has(e.code) ? e.code : zoom);
     if (!code) return;
+    if(pressed)keyNames.set(e.code,code);
+    else {
+      keyNames.delete(e.code);
+      if([...keyNames.values()].includes(code))return;
+    }
     // Don't consume text keys at map height, or prevent floor/browser actions
     // elsewhere on the page. Hold Shift without trapping its key events.
     if (pressed && (code.startsWith('Arrow')||zoom||((walkWeight?.() ?? heightSource?.() ?? 0)>0 && !code.startsWith('Shift')))) {
       e.preventDefault();
     }
-    push({type:'key',key:code,pressed},clock(e));
+    push({type:'key',key:code,pressed},clock(e),e.isTrusted!==false || !pressed);
   }
   function connectedPad() {
     try {return [...(owner.navigator.getGamepads?.() ?? [])].find(p=>p?.connected&&p.mapping==='standard')?.index ?? null;}
@@ -99,22 +127,22 @@ export function bindCameraInput(canvas, recognizer, {read,apply,interrupt,end,cl
       if ((!e.deltaX&&!e.deltaY)||captured.size) return;
       e.preventDefault();
       const {kind,delta}=mouseWheelSample(e,rect().height,wheelPolicy);
-      push({type:'scroll',kind,point:local(e),delta},clock(e));
+      push({type:'scroll',kind,point:local(e),delta},clock(e),e.isTrusted!==false);
     },{passive:false});
     on(canvas,'contextmenu',e=>e.preventDefault());
     on(canvas,'keydown',e=>key(e,true));
     on(canvas,'keyup',e=>key(e,false));
     on(canvas,'blur',()=>{if (doc.pointerLockElement!==canvas)reset();});
     on(doc,'mousemove',e=>{
-      if (doc.pointerLockElement===canvas) push({type:'relativeLook',delta:[e.movementX,e.movementY]},clock(e));
+      if (doc.pointerLockElement===canvas) push({type:'relativeLook',delta:[e.movementX,e.movementY]},clock(e),e.isTrusted!==false);
     });
     on(doc,'pointerlockchange',()=>{if(doc.pointerLockElement!==canvas)reset();});
-    on(owner,'blur',reset);
-    on(doc,'visibilitychange',()=>{if(doc.hidden)reset();});
     on(owner,'gamepadconnected',()=>{gamepadIndex=connectedPad();});
     on(owner,'gamepaddisconnected',()=>{gamepadIndex=connectedPad();push(gamepadSample(null));});
     gamepadIndex=connectedPad();
   }
+  on(owner,'blur',reset);
+  on(doc,'visibilitychange',()=>{if(doc.hidden)reset();});
   function orientation(e) {
     if (!gyro || ![e.alpha,e.beta,e.gamma].every(Number.isFinite))return;
     const angle=owner.screen.orientation?.angle ?? Number(owner.orientation ?? 0);
@@ -184,8 +212,7 @@ export function bindCameraInput(canvas, recognizer, {read,apply,interrupt,end,cl
     },
   };
   return {api,reset,
-    /** A hand is on the map. Walking keeps streaming: the ground ahead must arrive while the stick is held. */
-    engaged() { return captured.size>0 && !walkActive?.(); },
+    engaged() { return contacts.size>0 || keys.size>0 || now()<pulseUntil; },
     tick(time) {
       if (gamepadIndex!==null) {
         let pad;

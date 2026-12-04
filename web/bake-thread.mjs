@@ -2,9 +2,9 @@ import {inflateSection} from './pack.mjs';
 
 // This realm never requests a device or fetches a wasm. Both entry points bind the
 // module compiled by the page. A backend retry may reuse the same geometry producer.
-export function runBaker(initSync, DetailBaker, port = self) {
-  let phase = 'new', manifest, baker, busy = false;
-  const runs = [], outstanding = new Set(), known = new Set();
+export function runBaker(initSync, DetailBaker, port = self, inflate = inflateSection) {
+  let phase='new', manifest, baker, rank=null, held=false;
+  const queue=new Map(), warm=new Map(), outstanding=new Set(), known=new Set();
   function fail(error) {
     if (phase === 'failed') return;
     phase = 'failed';
@@ -18,19 +18,53 @@ export function runBaker(initSync, DetailBaker, port = self) {
       port.postMessage({kind, header, fields, strides, ...extra}, fields.map(b => b.buffer));
     } finally { object.free(); }
   }
-  async function pump() {
-    if (busy || phase !== 'details') return;
-    busy = true;
+  // Two credits cover *both* concurrent stateless inflates and unacknowledged
+  // stateful bakes. A held gesture can't leave an open-ended worker backlog.
+  function first(items) {
+    let best, order=Infinity;
+    for(const [id,item] of items){
+      const n=rank===null ? 0 : rank.get(id);
+      if(n!==undefined && n<order){best=item;order=n;if(!n)break;}
+    }
+    return best;
+  }
+  function prune(){
+    if(rank===null)return;
+    const ids=[];
+    for(const map of [queue,warm])for(const [id,job] of map){
+      // An inflate already in flight still holds its credit. Re-evaluate at
+      // completion; the user may revisit the tile before those bytes arrive.
+      if(rank.has(id) || job.decoding)continue;
+      map.delete(id);known.delete(id);ids.push(id);
+    }
+    if(ids.length)port.postMessage({kind:'skipped',ids});
+  }
+  function pump(){
+    if(phase!=='details'||held)return;
     try {
-      while (outstanding.size < 2 && runs.length && phase === 'details') {
-        const run = runs[0], id = run.ids[run.cursor++], s = manifest.chunks[id];
-        const start = s.offset-run.base;
-        const raw = await inflateSection(run.bytes.subarray(start,start+s.length),s.raw_length,s.offset);
-        outstanding.add(id);
-        sendPacket('detail', baker.bake(id,raw), {id});
-        if (run.cursor === run.ids.length) runs.shift();
+      while(outstanding.size+warm.size<2){
+        const job=first(queue);
+        if(!job)break;
+        queue.delete(job.id);warm.set(job.id,job);job.decoding=true;
+        const compressed=job.wire;delete job.wire;
+        inflate(compressed,job.span.raw_length,job.span.offset).then(raw=>{
+          if(phase!=='details')return;
+          job.decoding=false;
+          if(rank!==null && !rank.has(job.id)){
+            warm.delete(job.id);known.delete(job.id);
+            port.postMessage({kind:'skipped',ids:[job.id]});
+          } else job.raw=raw;
+          pump();
+        },fail);
       }
-    } catch (error) { fail(error); } finally { busy = false; }
+      // Bake one at a time in current priority order. Async inflate completion
+      // order is not the camera priority and does not determine roof ownership.
+      for(let job; (job=first(warm)) && !job.decoding;){
+        warm.delete(job.id);
+        outstanding.add(job.id);
+        sendPacket('detail',baker.bake(job.id,job.raw),{id:job.id});
+      }
+    } catch(error){fail(error);}
   }
   async function message(m) {
     switch (m.kind) {
@@ -43,7 +77,7 @@ export function runBaker(initSync, DetailBaker, port = self) {
         phase = 'preparing';
         manifest = JSON.parse(m.raw);
         const s = manifest.eager;
-        const raw = await inflateSection(m.bytes,s.raw_length,s.offset);
+        const raw = await inflate(m.bytes,s.raw_length,s.offset);
         baker = new DetailBaker(m.raw,raw);
         const eager = baker.prepare_eager();
         phase = 'prepared';
@@ -57,7 +91,7 @@ export function runBaker(initSync, DetailBaker, port = self) {
         if (phase !== 'prepared') break;
         phase = 'loading-palette';
         const s = manifest.palette;
-        baker.set_palette(await inflateSection(m.bytes,s.raw_length,s.offset));
+        baker.set_palette(await inflate(m.bytes,s.raw_length,s.offset));
         phase = 'details'; port.postMessage({kind:'palette'}); return;
       }
       case 'run': {
@@ -71,12 +105,22 @@ export function runBaker(initSync, DetailBaker, port = self) {
           known.add(id); end += s.length;
         }
         if (m.bytes.byteLength !== end-base) throw Error('Incomplete detail byte range');
-        runs.push({ids:m.ids, cursor:0, base, bytes:m.bytes});
-        void pump(); return;
+        for(const id of m.ids){
+          const span=manifest.chunks[id], offset=span.offset-base;
+          queue.set(id,{id,span,wire:m.bytes.subarray(offset,offset+span.length)});
+        }
+        prune();pump();return;
       }
+      case 'view':
+        if(phase!=='details' || !Array.isArray(m.ids))break;
+        rank=new Map(m.ids.map((id,i)=>[id,i]));
+        prune();pump();return;
+      case 'hold':
+        if(phase!=='details' || typeof m.value!=='boolean')break;
+        held=m.value;pump();return;
       case 'ack':
-        if (phase !== 'details' || !outstanding.delete(m.id)) break;
-        void pump(); return;
+        if(phase!=='details' || !outstanding.size || outstanding.values().next().value!==m.id)break;
+        outstanding.delete(m.id);pump();return;
     }
     throw Error(`Unexpected ${m.kind} while geometry worker is ${phase}`);
   }

@@ -49,6 +49,7 @@ export function geometryChannel(worker) {
         if (m.kind === 'eager') validatePacket(m);
         const slot = pending; pending = null; slot.resolve(m); return;
       }
+      if (m.kind === 'skipped' && listener?.skipped) { listener.skipped(m.ids); return; }
       if (m.kind === 'detail' && listener) { validatePacket(m,5); listener.item(m); return; }
       throw Error('Unexpected geometry Worker response: '+m.kind);
     } catch (error) { fail(error); }
@@ -71,27 +72,69 @@ export function geometryChannel(worker) {
     palette: bytes => ask({kind:'palette',bytes},'palette',[bytes.buffer]),
     run: (ids,bytes) => send({kind:'run',ids,bytes},[bytes.buffer]),
     ack: id => send({kind:'ack',id}),
-    subscribe(item,error) { listener = {item,error}; if (terminal) error(terminal); },
+    view: ids => send({kind:'view',ids}),
+    hold: value => send({kind:'hold',value}),
+    subscribe(item,error,skipped) { listener = {item,error,skipped}; if (terminal) error(terminal); },
     dispose() { stop(Error('Geometry Worker disposed'),false); },
   };
 }
 
-// A held gesture owns the main thread. Uploads wait, and with them the acks the
-// Worker needs before baking further, so under a shared CPU budget nothing
-// competes with input; streaming resumes when the hand lets go.
-const inputPending = () => globalThis.navigator?.scheduling?.isInputPending?.() ?? false;
-export function detailStream({viewer,reader,manifest,channel,onInstall,onError,now,engaged=()=>false}) {
+// Use real continuous-input hints where available. This API is only a hint;
+// absent/unsupported implementations must never disable streaming.
+export function inputPending(scheduling=globalThis.navigator?.scheduling) {
+  try { return scheduling?.isInputPending?.({includeContinuous:true}) === true; }
+  catch { try { return scheduling?.isInputPending?.() === true; } catch { return false; } }
+}
+
+export function frameClock() {
+  let last=null, samples=[];
+  return stamp=>{
+    const d=stamp-last;
+    if(last!==null && (d<0 || d>250)) samples=[];
+    // A missed vsync must not buy back a larger slice on the next frame.
+    if(last!==null && d>=4 && d<=42) {
+      samples.push(d); if(samples.length>12) samples.shift();
+    }
+    last=stamp;
+    const sorted=[...samples].sort((a,b)=>a-b);
+    const period=sorted[Math.floor(sorted.length/4)] ?? 1000/60;
+    return stamp+period-Math.max(1,period*.2);
+  };
+}
+const scheduleIdle=typeof globalThis.requestIdleCallback==='function' ?
+  f=>globalThis.requestIdleCallback(f) : undefined;
+export function detailStream({viewer,reader,manifest,channel,onInstall,onError,now,engaged=()=>false,
+    pending=inputPending,idle=scheduleIdle,cancelIdle=id=>globalThis.cancelIdleCallback?.(id)}) {
   let dead=false, failed=false, ready=false, init=null, active=0, reserved=0;
-  let wanted=[], visible=new Set(), camera=null, cameraVersion=0, scheduled=false;
-  const requested=new Set(), waiting=new Set(), received=[];
+  let wanted=[], visible=new Set(), camera=null, cameraVersion=0, scheduled=false, held=false, idleId=null;
+  const requested=new Set(), waiting=new Set(), leases=new Map(), received=[], deadline=frameClock();
+  function stopIdle(){ if(idleId!==null)cancelIdle(idleId); idleId=null; }
   function fail(error) {
     if (dead || failed) return;
-    failed=true; channel?.dispose(); received.length=0; onError(String(error));
+    failed=true; stopIdle(); channel?.dispose(); received.length=0; onError(String(error));
+  }
+  function releaseWire(id){
+    const run=leases.get(id);
+    leases.delete(id);
+    // Wire sections share one transferable backing store. Retire the whole
+    // reservation only after its last member is committed or discarded.
+    if(--run.left===0) reserved-=run.size;
+  }
+  function blocked(){
+    const value=engaged() || pending();
+    if(ready && value!==held){held=value;channel.hold?.(value);}
+    return value;
   }
   channel?.subscribe(t => {
     if (!waiting.delete(t.id)) return fail('Unexpected or repeated prepared detail');
     received.push({...t,kind:0,offset:0,begun:false});
-  },fail);
+  },fail,ids=>{
+    for(const id of ids){
+      if(!waiting.delete(id))return fail('Unexpected skipped detail');
+      requested.delete(id); releaseWire(id);
+    }
+    scheduled=false;plan();
+  });
   function plan(){
     if (dead || failed || !ready || scheduled || active>=4 || reserved>=PREFETCH) return;
     const open=new Set(wanted.filter(id=>!requested.has(id)));
@@ -118,7 +161,8 @@ export function detailStream({viewer,reader,manifest,channel,onInstall,onError,n
           for (const id of ids) requested.delete(id);
           reserved-=size; scheduled=false; return;
         }
-        for (const id of ids) waiting.add(id);
+        const run={size,left:ids.length};
+        for (const id of ids) {waiting.add(id);leases.set(id,run);}
         channel.run(ids,bytes);
       }).catch(fail).finally(()=>{active--;plan();});
     }
@@ -126,32 +170,57 @@ export function detailStream({viewer,reader,manifest,channel,onInstall,onError,n
   }
   function request(cam){
     if(dead || failed)return;
-    if(camera!==cam){camera=cam;cameraVersion++;wanted=[...viewer.needed(cam)];visible=new Set(wanted);scheduled=false;}
+    if(camera!==cam){
+      camera=cam;cameraVersion++;
+      const next=[...viewer.needed(cam)];
+      if(next.length!==wanted.length || next.some((id,i)=>id!==wanted[i])){
+        wanted=next; visible=new Set(wanted); scheduled=false;
+        if(ready)channel.view?.(wanted);
+      }
+    }
     if(!wanted.length)return;
     init ??= reader.wireRun([manifest.palette]).then(async bytes=>{
       if (dead || failed) return;
       await channel.palette(bytes);
-      ready=true; plan();
+      ready=true; blocked(); channel.view?.(wanted); plan();
     }).catch(fail);
     plan();
   }
-  function upload(){
-    if(dead || failed || engaged())return;
-    const start=now();let work=0;
-    while(received.length && work<4*1024*1024 && now()-start<4 && !inputPending()){
-      const t=received[0];
-      // Once baked the producer has advanced its roof/metadata caches. Always
-      // commit these packets in order, even if the camera has just moved.
-      if(!t.begun){viewer.begin_detail(t.id,t.header);t.begun=true;}
-      while(t.kind<t.fields.length && t.offset===t.fields[t.kind].length){t.kind++;t.offset=0;}
-      if(t.kind===t.fields.length){
-        viewer.finish_detail();received.shift();reserved-=manifest.chunks[t.id].length;
-        onInstall(t.id);channel.ack(t.id);plan();continue;
-      }
-      const bytes=t.fields[t.kind],n=sliceLength(bytes.length-t.offset,t.strides[t.kind]);
-      viewer.write_detail(t.kind,t.offset,bytes.subarray(t.offset,t.offset+n));t.offset+=n;work+=n;
+  // One call is one allocation, write or commit. Recheck the deadline and
+  // input before all three, including between a slow allocation and its write.
+  function step(quantum){
+    const t=received[0];
+    if(!t.begun){viewer.begin_detail(t.id,t.header);t.begun=true;return 0;}
+    while(t.kind<t.fields.length && t.offset===t.fields[t.kind].length){t.kind++;t.offset=0;}
+    if(t.kind===t.fields.length){
+      // Baking advances the roof/picking state. Never drop or reorder a packet
+      // after that boundary, even if the camera has since moved.
+      viewer.finish_detail();received.shift();releaseWire(t.id);
+      onInstall(t.id);channel.ack(t.id);plan();return 0;
     }
+    const bytes=t.fields[t.kind],stride=t.strides[t.kind];
+    const n=Math.min(bytes.length-t.offset,Math.max(1,Math.floor(quantum/stride))*stride);
+    viewer.write_detail(t.kind,t.offset,bytes.subarray(t.offset,t.offset+n));t.offset+=n;return n;
   }
-  function drain(){ try { upload(); } catch (error) { fail(error); } }
-  return {request,drain,dispose(){dead=true;channel?.dispose();received.length=0;}};
+  function drain(frameTime=now()){
+    if(dead || failed)return;
+    try {
+      const end=deadline(frameTime);
+      if(blocked())return;
+      let bytes=0;
+      while(received.length && bytes<PREFETCH && now()<end){
+        if(blocked())return;
+        bytes+=step(UPLOAD_SLICE);
+      }
+      // On a device whose draw consumes the whole frame, use a genuine idle
+      // turn for one small operation, never a forced timeout during input.
+      if(received.length && idle && idleId===null)idleId=idle(slot=>{
+        idleId=null;
+        try {
+          if(!dead && !failed && received.length && !blocked() && slot.timeRemaining()>1)step(16*1024);
+        } catch(error){fail(error);}
+      });
+    } catch(error){fail(error);}
+  }
+  return {request,drain,dispose(){dead=true;stopIdle();channel?.dispose();received.length=0;}};
 }

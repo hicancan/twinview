@@ -77,12 +77,12 @@ async function main(){
       if(!state.first_detail_chunk && v.detail_in_view(id,camera))firstId=id;
     }
   });
-  async function stream() {
+  async function stream(frameTime) {
     if(state.fatal)return;
     const first=!state.first_detail_chunk;
     if(!selected || selected.camera!==camera || selected.first!==first)selected={camera,first};
     producer.request(selected);
-    producer.drain();
+    producer.drain(frameTime);
     if (firstId!==null && !state.first_detail_chunk) {
       const id=firstId;firstId=null;draw(0);await paint();
       state.first_detail_visible_ms=performance.now();
@@ -100,7 +100,7 @@ async function main(){
   canvas.onwheel=e=>{e.preventDefault();radius=clamp(radius*Math.exp(e.deltaY*.0014),3,3000);};addEventListener('resize',fit);
   window.campusPick=(x,y)=>v.pick(camera,x,y);window.campusLights=ids=>v.lights(Uint32Array.from(ids));
   if(proof){
-    while(!state.first_detail_chunk&&!state.fatal&&v.needed(camera).length){await stream();await raf();}
+    while(!state.first_detail_chunk&&!state.fatal&&v.needed(camera).length){await stream(await raf());}
     producer.dispose();state.done=true;return;
   }
   await stream();
@@ -121,7 +121,7 @@ async function main(){
     draw(state.first_detail_chunk?s:0);
     if(query.has('smoke') && state.first_detail_chunk){producer.dispose();state.done=true;stats.textContent=JSON.stringify(state,null,2);break;}
     if(!bench&&samples.length>120){samples.shift();drawSamples.shift();}
-    await stream();
+    await stream(now);
   }
 }
 main().catch(fail);

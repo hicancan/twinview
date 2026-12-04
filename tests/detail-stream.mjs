@@ -11,7 +11,7 @@ function rig(){
       notify=()=>item({id:0,header:'{}',fields:[new Uint8Array(48*18000),...Array.from({length:4},()=>new Uint8Array(0))],
         strides:[48,4,48,44,36]});}};
   const stream=detailStream({viewer:{needed:()=>[0],begin_detail:()=>calls.push('begin'),
-    write_detail:(kind,offset,part)=>{calls.push([kind,offset,part.length]);time+=3;},
+    write_detail:(kind,offset,part)=>{calls.push([kind,offset,part.length]);time+=8;},
     finish_detail:()=>calls.push('finish')},reader:{wireRun:async ([s])=>{calls.push(s===palette?'wire palette':'wire run');return new Uint8Array(s.length);}},
     manifest:{palette,chunks:[{length:5,offset:4}]}, channel, onInstall:id=>calls.push(id),onError:e=>{error=e;},now:()=>time});
   return {stream,calls,send:()=>notify(),error:()=>error,disposed:()=>done,fail:e=>fail(e),ready:()=>blockedPalette()};

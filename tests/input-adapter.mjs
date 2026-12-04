@@ -54,3 +54,47 @@ test('external input and normalized height require no DOM changes',()=>{
   assert.deepEqual(calls.slice(-2),[['reset'],['free']]);
   assert.equal(canvas.style.touchAction,'pan-y');
 });
+
+function liveInput(){
+  let t=0,walking=false;
+  const owner=new EventTarget(),doc=new EventTarget(),canvas=new EventTarget();
+  owner.navigator={};owner.screen={};doc.defaultView=owner;
+  Object.assign(canvas,{ownerDocument:doc,style:{},getAttribute:()=>'0',getBoundingClientRect:()=>({width:8,height:8}),
+    focus(){},setPointerCapture(){},hasPointerCapture:()=>false});
+  const core={settings:()=>'{}',push:()=>true,reset(){},free(){}};
+  const input=bindCameraInput(canvas,core,{walkActive:()=>walking},{now:()=>t});
+  const event=(target,type,props={})=>{
+    const e=new Event(type,{cancelable:true});
+    Object.defineProperties(e,Object.fromEntries(Object.entries(props).map(([k,v])=>[k,{value:v}])));
+    target.dispatchEvent(e);
+  };
+  const key=(code,pressed)=>input.api.push({type:'key',key:code,pressed});
+  return {input,key,owner,doc,canvas,event,time:v=>{t=v;},walk:v=>{walking=v;}};
+}
+test('only a live navigation input holds uploads; held walk keys release on blur and never latch on repeat',()=>{
+  const r=liveInput(), held=()=>r.input.engaged();r.key('ShiftLeft',true);r.key('KeyW',true);
+  r.input.api.push({type:'controller',moveAxis:[0,0],lookAxis:[0,0],boost:false});
+  assert.equal(held(),false);r.key('ArrowLeft',true);r.key('ArrowLeft',true);r.key('ArrowLeft',false);
+  assert.equal(held(),false);r.walk(true);r.key('KeyW',true);assert.ok(held());
+  r.event(r.owner,'blur');assert.equal(held(),false);r.key('KeyW',true);
+  r.doc.hidden=true;r.event(r.doc,'visibilitychange');assert.equal(held(),false);
+  r.key('KeyW',true);r.input.api.push({type:'cancel'});assert.equal(held(),false);
+  r.input.dispose();
+});
+test('walk gestures hold until the last contact, wheel expires, and untrusted DOM input cannot hold the queue',()=>{
+  const r=liveInput(), held=()=>r.input.engaged(),push=data=>r.input.api.push(data);
+  r.walk(true);
+  for(const id of [7,9])push({type:'pointer',phase:'down',id});
+  push({type:'pointer',phase:'cancel',id:7});assert.ok(held());
+  push({type:'pointer',phase:'up',id:9});assert.equal(held(),false);
+  push({type:'relativeLook',delta:[0,0]});assert.equal(held(),false);
+  push({type:'scroll',delta:[0,1]});assert.ok(held());r.time(101);assert.equal(held(),false);
+  r.event(r.canvas,'pointerdown',{button:0,pointerId:4,pointerType:'mouse',clientX:0,clientY:0,isTrusted:false});
+  assert.equal(held(),false);r.event(r.canvas,'lostpointercapture',{pointerId:4,clientX:0,clientY:0});
+  // A trusted zoom key can change its printed symbol between down and up.
+  const kd=(type,props)=>r.event(r.canvas,type,{isTrusted:true,...props});
+  kd('keydown',{code:'Minus',key:'-'});assert.ok(held());
+  kd('keyup',{code:'Minus',key:'_'});assert.equal(held(),false);
+  kd('keydown',{code:'ArrowLeft',key:'ArrowLeft',ctrlKey:true});assert.equal(held(),false);
+  r.input.dispose();
+});
