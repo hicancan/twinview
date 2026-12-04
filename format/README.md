@@ -24,6 +24,19 @@ provider references.
 - `eager`, `palette` and `chunks[]` describe independent sections. Palette
   gives its mesh `count`; each chunk adds `id`, `bounds:[xmin,ymin,xmax,ymax]`
   in local metres and the canonical `buildings` indices it replaces.
+  `bounds` is the ownership cell, not necessarily the payload envelope.
+  New packs give a conservative `bounds_m:[xmin,ymin,zmin,xmax,ymax,zmax]`
+  in the same local frame, including decoded instances across cell boundaries
+  and camera-facing crown extents. `content` lists the classes present
+  (`ground`, `building`, `vegetation`, `prop`), not separate delivery queues.
+  An optional `geometric_error_m` is a measured conservative error to the
+  resident fallback, never a tile diameter or a claim about source accuracy.
+  `canonical_building_error_m` maps canonical building indexes to the
+  conservative diameter of the union of their decoded coarse and detail
+  envelopes. A tile-wide bound is emitted only if every represented object
+  has a coarse fallback. Vegetation, context buildings, terrain detail and
+  props must not inherit the canonical building error. Legacy manifests
+  still use the original cell and conservative terrain/building height band.
 
 ### Author labels
 

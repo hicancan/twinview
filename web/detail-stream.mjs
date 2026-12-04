@@ -1,3 +1,5 @@
+import {preparedCost,residencyPool} from './stream-residency.mjs';
+
 // At most two prepared detail packets are outstanding. A building loses its
 // coarse shell only when all fields for its replacement have reached the GPU.
 const MAX_RUN = 16, MAX_WIRE = 512*1024, PREFETCH = 4*1024*1024;
@@ -104,9 +106,21 @@ export function frameClock() {
 const scheduleIdle=typeof globalThis.requestIdleCallback==='function' ?
   f=>globalThis.requestIdleCallback(f) : undefined;
 export function detailStream({viewer,reader,manifest,channel,onInstall,onError,now,engaged=()=>false,
-    pending=inputPending,idle=scheduleIdle,cancelIdle=id=>globalThis.cancelIdleCallback?.(id)}) {
+    pending=inputPending,idle=scheduleIdle,cancelIdle=id=>globalThis.cancelIdleCallback?.(id),
+    residencyBudget,onEvict=()=>{}}) {
   let dead=false, failed=false, ready=false, init=null, active=0, reserved=0;
-  let wanted=[], visible=new Set(), camera=null, cameraVersion=0, scheduled=false, held=false, idleId=null;
+  let wanted=[], visible=new Set(), downgrade=[], camera=null, cameraVersion=0, scheduled=false, held=false, idleId=null;
+  // Versioned wasm exports opt in together. Old packaged hosts keep their
+  // previous producer-order commit contract.
+  const owns=new Set();
+  const independent=manifest.chunks.every(c=>(c.buildings ?? []).every(b=>{
+    if(owns.has(b))return false;
+    owns.add(b);return true;
+  }));
+  const pool=independent && typeof viewer.stream_targets==='function'
+    && typeof viewer.evict_detail==='function' && typeof viewer.cancel_detail==='function'
+    ? residencyPool(residencyBudget) : null;
+  const suppressed=new Set();
   const requested=new Set(), waiting=new Set(), leases=new Map(), received=[], deadline=frameClock();
   function stopIdle(){ if(idleId!==null)cancelIdle(idleId); idleId=null; }
   function fail(error) {
@@ -137,7 +151,7 @@ export function detailStream({viewer,reader,manifest,channel,onInstall,onError,n
   });
   function plan(){
     if (dead || failed || !ready || scheduled || active>=4 || reserved>=PREFETCH) return;
-    const open=new Set(wanted.filter(id=>!requested.has(id)));
+    const open=new Set(wanted.filter(id=>!requested.has(id)&&!suppressed.has(id)));
     for(const first of wanted){
       if(active>=4 || reserved>=PREFETCH) break;
       if(!open.has(first)) continue;
@@ -172,11 +186,14 @@ export function detailStream({viewer,reader,manifest,channel,onInstall,onError,n
     if(dead || failed)return;
     if(camera!==cam){
       camera=cam;cameraVersion++;
-      const next=[...viewer.needed(cam)];
+      const next=[...(pool?viewer.stream_targets(cam):viewer.needed(cam))];
       if(next.length!==wanted.length || next.some((id,i)=>id!==wanted[i])){
         wanted=next; visible=new Set(wanted); scheduled=false;
+        pool?.view(wanted); suppressed.clear();
         if(ready)channel.view?.(wanted);
       }
+      if(pool && typeof viewer.stream_lod_drop==='function')
+        downgrade=[...viewer.stream_lod_drop(cam)].filter(id=>pool.has(id)&&!visible.has(id));
     }
     if(!wanted.length)return;
     init ??= reader.wireRun([manifest.palette]).then(async bytes=>{
@@ -188,39 +205,80 @@ export function detailStream({viewer,reader,manifest,channel,onInstall,onError,n
   }
   // One call is one allocation, write or commit. Recheck the deadline and
   // input before all three, including between a slow allocation and its write.
+  function evict(id){
+    viewer.evict_detail(id);pool.evict(id);requested.delete(id);
+    if(visible.has(id))suppressed.add(id);
+    onEvict(id);
+  }
+  function pendingWork(){return received.length || downgrade.length;}
   function step(quantum){
     const t=received[0];
-    if(!t.begun){viewer.begin_detail(t.id,t.header);t.begun=true;return 0;}
+    // A known-error tile can select the coarse LOD even with spare memory.
+    // Unknown/offscreen tiles do not enter this list. Never mutate bindings
+    // during a partial upload.
+    if(downgrade.length&&!t?.begun){
+      const id=downgrade.shift();if(pool.has(id))evict(id);
+      return 0;
+    }
+    if(pool&&!visible.has(t.id)){
+      if(t.begun)viewer.cancel_detail();
+      received.shift();requested.delete(t.id);releaseWire(t.id);channel.ack(t.id);plan();return 0;
+    }
+    if(!t.begun){
+      if(pool){
+        t.cost ??= preparedCost(t.fields);
+        const next=pool.plan(t.id,t.cost);
+        if(next===null){
+          // With this ranking, a coarse fallback is the best possible state.
+          // Do not repeatedly fetch the same unaffordable tile.
+          pool.reject();suppressed.add(t.id);requested.delete(t.id);
+          received.shift();releaseWire(t.id);channel.ack(t.id);plan();return 0;
+        }
+        if(next.length){
+          evict(next[0]);return 0;
+        }
+      }
+      viewer.begin_detail(t.id,t.header);t.begun=true;return 0;
+    }
     while(t.kind<t.fields.length && t.offset===t.fields[t.kind].length){t.kind++;t.offset=0;}
     if(t.kind===t.fields.length){
       // Baking advances the roof/picking state. Never drop or reorder a packet
       // after that boundary, even if the camera has since moved.
-      viewer.finish_detail();received.shift();releaseWire(t.id);
+      viewer.finish_detail();pool?.put(t.id,t.cost);received.shift();releaseWire(t.id);
       onInstall(t.id);channel.ack(t.id);plan();return 0;
     }
     const bytes=t.fields[t.kind],stride=t.strides[t.kind];
     const n=Math.min(bytes.length-t.offset,Math.max(1,Math.floor(quantum/stride))*stride);
     viewer.write_detail(t.kind,t.offset,bytes.subarray(t.offset,t.offset+n));t.offset+=n;return n;
   }
-  function drain(frameTime=now()){
+  function drain(frameTime=now(),hardDeadline=Infinity){
     if(dead || failed)return;
     try {
-      const end=deadline(frameTime);
+      const end=Math.min(deadline(frameTime),hardDeadline);
       if(blocked())return;
       let bytes=0;
-      while(received.length && bytes<PREFETCH && now()<end){
+      while(pendingWork() && bytes<PREFETCH && now()<end){
         if(blocked())return;
         bytes+=step(UPLOAD_SLICE);
       }
       // On a device whose draw consumes the whole frame, use a genuine idle
       // turn for one small operation, never a forced timeout during input.
-      if(received.length && idle && idleId===null)idleId=idle(slot=>{
+      if(pendingWork() && idle && idleId===null)idleId=idle(slot=>{
         idleId=null;
         try {
-          if(!dead && !failed && received.length && !blocked() && slot.timeRemaining()>1)step(16*1024);
+          if(!dead && !failed && pendingWork() && !blocked() && slot.timeRemaining()>1)step(16*1024);
         } catch(error){fail(error);}
       });
     } catch(error){fail(error);}
   }
-  return {request,drain,dispose(){dead=true;stopIdle();channel?.dispose();received.length=0;}};
+  function residency(){
+    if(!pool)return null;
+    const staged=received[0]?.begun?received[0].cost:null;
+    return {...pool.stats(),wireReservedBytes:reserved,inflightRequests:active,
+      preparedPackets:received.length,
+      preparedTransferBytes:received.reduce((total,p)=>p.fields.reduce((n,b)=>n+b.byteLength,total),0),
+      stagingCpuBytes:staged?.cpuBytes??0,stagingGpuBytes:staged?.gpuBytes??0};
+  }
+  return {request,drain,residency,dispose(){dead=true;stopIdle();channel?.dispose();received.length=0;}};
+
 }

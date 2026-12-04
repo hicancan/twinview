@@ -111,6 +111,23 @@ mod wire {
     impl Scene {
         pub(crate) fn packet(&mut self, id: usize, bytes: &[u8]) -> Result<Packet> {
             self.add(id, bytes)?;
+            Ok(self.build_packet(id))
+        }
+        pub(crate) fn stream_packet(&mut self, id: usize, bytes: &[u8]) -> Result<Packet> {
+            ensure!(self.sections.is_empty(), "stream producer must not hold detail");
+            self.add_section(id, bytes, true)?;
+            let eager_context = std::mem::take(&mut self.building_meta.by_context);
+            self.building_meta.index_context(&self.sections[&id]);
+            let packet = self.build_packet(id);
+            self.building_meta.by_context = eager_context;
+            self.sections.remove(&id);
+            for &building in &self.manifest.chunks[id].buildings { self.hidden.remove(&building); }
+            if let Ok(roofs) = self.roofs.get_mut() {
+                for &(building, _) in &packet.header.roofs { roofs.remove(&building); }
+            }
+            Ok(packet)
+        }
+        fn build_packet(&self, id: usize) -> Packet {
             let g = self.gpu_geometry(Some(id));
             let s = &self.sections[&id];
             let mut buildings: std::collections::BTreeSet<_> =
@@ -138,7 +155,22 @@ mod wire {
                     }
                 }
             }
-            Ok(Packet::from_geometry(&g, roofs, &support))
+            Packet::from_geometry(&g, roofs, &support)
+        }
+        pub(crate) fn evict_packet(&mut self, id: usize) -> Result<()> {
+            let chunk = self.manifest.chunks.get(id).context("unknown detail")?;
+            ensure!(self.sections.remove(&id).is_some(), "tile not installed");
+            self.prepared_support.remove(&id);
+            if let Ok(roofs) = self.roofs.get_mut() {
+                for building in &chunk.buildings {
+                    self.hidden.remove(building);
+                    roofs.remove(building);
+                    if let Some(roof) = self.eager_support.as_ref().and_then(|e| e.coarse_roofs.get(building)) {
+                        roofs.insert(*building, *roof);
+                    }
+                }
+            }
+            Ok(())
         }
         pub(crate) fn commit_packet(
             &mut self,

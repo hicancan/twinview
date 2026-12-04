@@ -62,7 +62,7 @@ export function runBaker(initSync, DetailBaker, port = self, inflate = inflateSe
       for(let job; (job=first(warm)) && !job.decoding;){
         warm.delete(job.id);
         outstanding.add(job.id);
-        sendPacket('detail',baker.bake(job.id,job.raw),{id:job.id});
+        sendPacket('detail',(baker.stream_bake ?? baker.bake).call(baker,job.id,job.raw),{id:job.id});
       }
     } catch(error){fail(error);}
   }
@@ -120,7 +120,11 @@ export function runBaker(initSync, DetailBaker, port = self, inflate = inflateSe
         held=m.value;pump();return;
       case 'ack':
         if(phase!=='details' || !outstanding.size || outstanding.values().next().value!==m.id)break;
-        outstanding.delete(m.id);pump();return;
+        outstanding.delete(m.id);
+        // Old packaged WASM retains all decoded sections. Only the stateless
+        // ABI allows a subsequent request after an eviction.
+        if(typeof baker.stream_bake==='function')known.delete(m.id);
+        pump();return;
     }
     throw Error(`Unexpected ${m.kind} while geometry worker is ${phase}`);
   }

@@ -8,6 +8,16 @@ pub(crate) struct Pending {
     buffers: [w::Buffer; 3],
 }
 impl Renderer {
+    pub(crate) fn evict_upload(&mut self, scene: &mut Scene, id: usize) -> Result<()> {
+        anyhow::ensure!(self.detail.contains_key(&id), "tile not resident");
+        scene.evict_packet(id)?;
+        // Drop CPU pick/geometry and GPU buffers together while restoring the
+        // coarse flag. The next submitted frame can never draw neither.
+        self.detail.remove(&id);
+        self.refresh_flags(scene);
+        self.refresh_routes(scene, true);
+        Ok(())
+    }
     pub(crate) fn begin_upload(&self, id: usize, h: Header) -> Result<Pending> {
         anyhow::ensure!(!self.detail.contains_key(&id), "chunk already loaded");
         let data = Receiving::new(h)?;

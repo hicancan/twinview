@@ -313,33 +313,40 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
             eager.instances.append(Instance(palette_count + len(eager.meshes), cx, cy, base_z[bid], building=building_index[bid], flags=COARSE))
             eager.meshes.append(mesh_from(part, material_ids[material], (cx, cy, 0.), receiver='building'))
 
-    # 5. chunks: detailed buildings and trees by where their centre falls
+    # 5. one 128 m delivery grid for ground detail, buildings, vegetation and props
     chunks = {}
     def chunk_at(x, y):
         key = (math.floor(x / CHUNK_M), math.floor(y / CHUNK_M))
-        return chunks.setdefault(key, {'section': Section(), 'buildings': set()})
+        return chunks.setdefault(key, {'section': Section(), 'buildings': set(), 'content': set()})
     for groups in (tiled_faces(sports.faces + flower_faces + forecourt_details, CHUNK_M,
                                 terrain if terrain.active else None), exterior.faces):
         for (i,j), parts in sorted(groups.items()):
             cx,cy=(i+.5)*CHUNK_M,(j+.5)*CHUNK_M
-            section=chunk_at(cx,cy)['section']
+            chunk=chunk_at(cx,cy)
+            chunk['content'].add('ground')
+            section=chunk['section']
             for material,part in sorted(parts.items()):
                 section.instances.append(Instance(palette_count+len(section.meshes),cx,cy,0.))
                 section.meshes.append(mesh_from(part,material_ids[material],(cx,cy,0.)))
     for (x,y,z),parts in exterior.shells:
-        section=chunk_at(x,y)['section']
+        chunk=chunk_at(x,y)
+        chunk['content'].add('building')
+        section=chunk['section']
         for part in parts:
             section.instances.append(Instance(palette_count+len(section.meshes), x,y,z,
                                               flags=world_context.CONTEXT_BUILDING))
             section.meshes.append(mesh_from(part,material_ids[part.material],(x,y,z)))
     for bid, b in built.items():
         cx, cy = centres[bid]
-        ch = chunk_at(cx, cy); ch['buildings'].add(building_index[bid])
+        ch = chunk_at(cx, cy); ch['buildings'].add(building_index[bid]); ch['content'].add('building')
         for material, part in sorted(b.unique.items()):
             ch['section'].instances.append(Instance(palette_count + len(ch['section'].meshes), cx, cy, base_z[bid], building=building_index[bid]))
             ch['section'].meshes.append(mesh_from(part, material_ids[material], (cx, cy, 0.), receiver='building'))
     for bid, pl, k, anchor in keyed:
         ch = chunk_at(*anchor)
+        content = ('building' if bid is not None or pl.component == 'context-pane' else
+                   'vegetation' if pl.component.startswith('tree-') else 'prop')
+        ch['content'].add(content)
         tag = NONE if bid is None else building_index[bid]
         z = pl.z if bid is None else pl.z + base_z[bid]
         room = room_index.get(pl.room, NONE) if pl.room else NONE
@@ -405,7 +412,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         inverse = lambda x, y: to_wgs(x + origin[0], y + origin[1])
         manifest['labels'] = build_labels(layers, local=local, to_wgs=inverse,
                                           land_height=terrain.ground, water_height=terrain.height)
-    ordered = [(f'{i}_{j}', (i * CHUNK_M, j * CHUNK_M, (i + 1) * CHUNK_M, (j + 1) * CHUNK_M), sorted(c['buildings']), c['section'])
+    ordered = [(f'{i}_{j}', (i * CHUNK_M, j * CHUNK_M, (i + 1) * CHUNK_M, (j + 1) * CHUNK_M), sorted(c['buildings']), c['section'], c['content'])
                for (i, j), c in sorted(chunks.items())]
     size = write(out, manifest, palette, eager, ordered)
     if world_report:

@@ -67,6 +67,67 @@ def mesh_from(part: Part, material: int, origin=(0., 0., 0.), palette=False, rec
     return Mesh(material, p - np.asarray(origin), n, uv, ao, palette)
 
 
+def mesh_scale(positions):
+    return max(float(np.abs(positions).max()) / 32000., 1e-4) if len(positions) else 1e-4
+
+
+def payload_bounds(section, palette, materials):
+    """Conservative world extent of the actual NJTS vertices + crown proxies."""
+    # Work once per mesh, not once per reused tree / facade element. Rounding
+    # the component-wise extrema is exact before the instance's rotation.
+    def local_bounds(mesh):
+        if not len(mesh.positions):
+            return None
+        scale = mesh_scale(mesh.positions)
+        bound = np.stack((mesh.positions.min(axis=0), mesh.positions.max(axis=0)))
+        lo, hi = np.round(bound / scale) * np.float32(scale)
+        foliage = mesh.palette and materials[mesh.material]['pattern'].get('kind') == 'foliage'
+        return (lo + hi) * .5, (hi - lo) * .5, foliage
+
+    local = list(map(local_bounds, (*palette.meshes, *section.meshes)))
+    bounds = {}
+    for inst in section.instances:
+        value = local[inst.mesh]
+        if value is None:
+            continue
+        centre, half, foliage = value
+        qz, qw = [round(32767 * f(inst.yaw / 2)) for f in (math.sin, math.cos)]
+        norm = qz*qz + qw*qw
+        c, s = (qw*qw - qz*qz)/norm, 2*qz*qw/norm
+        tx, ty, tz = np.asarray((inst.x, inst.y, inst.z), dtype=np.float32)
+        at = np.array((tx + c*centre[0] - s*centre[1],
+                       ty + s*centre[0] + c*centre[1], tz + centre[2]))
+        extent = np.array((abs(c)*half[0] + abs(s)*half[1],
+                           abs(s)*half[0] + abs(c)*half[1], half[2]))
+        if foliage:
+            extent[:2] = np.maximum(extent[:2], np.hypot(half[0], half[1]))
+        low, high = at - extent, at + extent
+        # Include the instance's Z plane for presentation flattening and pad
+        # outward for float32 transforms after serialization on the client.
+        low[2], high[2] = min(low[2], tz), max(high[2], tz)
+        if inst.building in bounds:
+            prev = bounds[inst.building]
+            low, high = np.minimum(prev[0], low), np.maximum(prev[1], high)
+        bounds[inst.building] = low, high
+    return {key: rounded_bounds(lo, hi) for key, (lo, hi) in bounds.items()}
+
+
+def rounded_bounds(lower, upper):
+    pad = .002 + np.maximum(abs(lower), abs(upper)) * 1e-6
+    return np.array((np.floor((lower-pad)*1000)/1000, np.ceil((upper+pad)*1000)/1000))
+
+
+def symmetric_envelope_bound(a, b):
+    """Both nonempty surfaces lie in the union AABB.
+
+    The distance from any point on one surface to any point on the other
+    therefore cannot exceed the AABB's diameter. This is an upper bound to
+    the bidirectional Hausdorff error, not a point estimate of that error.
+    """
+    low, high = np.minimum(a[0],b[0]), np.maximum(a[1],b[1])
+    return math.ceil(math.dist(low,high)*1000)/1000
+
+
 def encode(section: Section) -> bytes:
     """One section. Mesh ids in instances are global: the palette section holds 0..P-1, every other section its own
     meshes from P on."""
@@ -74,8 +135,7 @@ def encode(section: Section) -> bytes:
     first_vertex = first_index = 0
     for mesh in section.meshes:
         count = len(mesh.positions)
-        extent = float(np.abs(mesh.positions).max()) if count else 1.
-        scale = max(extent / 32000., 1e-4)
+        scale = mesh_scale(mesh.positions)
         q = np.round(mesh.positions / scale).astype('<i2')
         nrm = np.round(mesh.normals * 127).astype('i1')
         # pattern coordinates relative to the mesh's own lowest corner, so they stay in range
@@ -104,7 +164,7 @@ def encode(section: Section) -> bytes:
 
 
 def write(out_dir, manifest: dict, palette: Section, eager: Section, chunks: list):
-    """The file is eager, then palette, then chunks. chunks: [(id, bounds, building indices, Section)]."""
+    """Eager coverage, palette, then independently streamable multi-content chunks."""
     out_dir.mkdir(parents=True, exist_ok=True)
     blob = bytearray()
 
@@ -122,10 +182,27 @@ def write(out_dir, manifest: dict, palette: Section, eager: Section, chunks: lis
     manifest['format'], manifest['pack'] = FORMAT, PACK_NAME
     manifest['eager'] = append(eager)
     manifest['palette'] = {**append(palette), 'count': len(palette.meshes)}
-    manifest['chunks'] = [
-        {'id': cid, 'bounds': [round(b, 2) for b in bounds], **append(section), 'buildings': buildings}
-        for cid, bounds, buildings, section in chunks
-    ]
+    manifest['chunks'] = []
+    # Envelopes computed from the coarse representation, not ownership cells
+    # nor source bounding boxes. Ignore noncanonical eager land/water geometry.
+    coarse = Section(eager.meshes, [i for i in eager.instances if i.flags & COARSE])
+    reference = payload_bounds(coarse,palette,manifest['materials'])
+    for cid, bounds, buildings, section, content in chunks:
+        desc = {'id': cid, 'bounds': [round(b, 2) for b in bounds], **append(section),
+                'buildings': buildings, 'content': sorted(content)}
+        envelopes = payload_bounds(section,palette,manifest['materials'])
+        if envelopes:
+            regions = np.array(list(envelopes.values()))
+            desc['bounds_m'] = [*regions[:,0].min(axis=0), *regions[:,1].max(axis=0)]
+            matched = set(buildings).intersection(reference,envelopes)
+            # Evidence explicitly names matched canonical IDs so a mixed chunk
+            # doesn't claim its terrain, vegetation, context or props have a fallback.
+            if matched:
+                errors = {str(b):symmetric_envelope_bound(reference[b],envelopes[b]) for b in sorted(matched)}
+                desc['canonical_building_error_m'] = errors
+                if matched == set(envelopes) and NONE not in matched:
+                    desc['geometric_error_m'] = max(errors.values())
+        manifest['chunks'].append(desc)
     (out_dir / PACK_NAME).write_bytes(blob)
     (out_dir / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=1),
                                            encoding='utf-8', newline='\n')

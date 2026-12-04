@@ -19,6 +19,9 @@ impl DetailBaker {
     pub fn prepare_eager(&self) -> Result<super::eager_bridge::PreparedEager, JsValue> {
         Ok(super::eager_bridge::PreparedEager(self.scene.prepare_eager().map_err(err)?))
     }
+    pub fn stream_bake(&mut self, id: u32, decoded: &[u8]) -> Result<PreparedDetail, JsValue> {
+        Ok(PreparedDetail { tile: self.scene.stream_packet(id as usize, decoded).map_err(err)? })
+    }
     pub fn bake(&mut self, id: u32, decoded: &[u8]) -> Result<PreparedDetail, JsValue> {
         Ok(PreparedDetail {
             tile: self.scene.packet(id as usize, decoded).map_err(err)?,
@@ -53,6 +56,16 @@ impl Viewer {
         }
         let h: Header = serde_json::from_str(header).map_err(err)?;
         self.upload = Some(self.renderer.begin_upload(id as usize, h).map_err(err)?);
+        Ok(())
+    }
+    pub fn cancel_detail(&mut self) -> Result<(), JsValue> {
+        self.upload.take().ok_or_else(|| err("no pending detail"))?;
+        Ok(())
+    }
+    pub fn evict_detail(&mut self, id: u32) -> Result<(), JsValue> {
+        if self.upload.is_some() { return Err(err("cannot evict during a detail upload")); }
+        self.renderer.evict_upload(&mut self.scene,id as usize).map_err(err)?;
+        if let Some(walk) = self.walking.as_mut() { walk.world.refresh_support(&self.scene); }
         Ok(())
     }
     pub fn write_detail(
