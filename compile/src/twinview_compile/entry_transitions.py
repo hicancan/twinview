@@ -109,6 +109,52 @@ class Transition:
         # the flight or a route through its sides.
         return self.frame.poly(self.toe+.05,self.left,self.upper,self.right)
 
+    def _sections(self):
+        """Ordered structural top strips: u0, u1, z0, z1, lower lip (or None).
+
+        Z is relative to the registered building base. Unequal elevations on
+        neighbouring boundaries are intentional risers, not interpolation knots.
+        Paint, skirt depths, soil backing and glazing are not part of this list.
+        """
+        if self.kind == 'ramp':
+            yield self.toe,self.toe+self.run,0.,self.rise,None
+        else:
+            for i in range(self.tiers):
+                a=self.toe+i*self.run
+                b=self.toe+(i+1)*self.run
+                z=(i+1)*self.rise
+                if self.bevel:
+                    lip=z-self.bevel*.5
+                    yield a,a+self.bevel,lip,z,i*self.rise
+                    yield a+self.bevel,b,z,z,None
+                else:
+                    yield a,b,z,z,i*self.rise
+        yield self.upper-self.landing,self.upper,self.floor,self.floor,None
+
+    def support_profile(self, base_z):
+        """A physical replacement domain and its explicit affine top surfaces.
+
+        Coordinates are projected site-local metres, Z in the same absolute
+        vertical datum as the ordinary walk field. A face is (polygon, plane);
+        a plane (ox, oy, oz, dx, dy) means z=oz+dx*(x-ox)+dy*(y-oy).
+        At a discontinuity the higher of the two boundary values is the top;
+        do not average, bridge or smooth across a vertical riser. The optional
+        edges are (LineString, lower_z, upper_z); never add them as supports.
+        """
+        if isinstance(base_z,bool) or not isinstance(base_z,(int,float)) or not math.isfinite(base_z):
+            raise ValueError('exterior transition needs a finite physical datum')
+        faces=[]; edges=[]
+        for a,b,za,zb,lip in self._sections():
+            x,y=self.frame.xy(a,self.left)
+            slope=(zb-za)/(b-a)
+            plane=(x,y,base_z+za,slope*self.frame.u[0],slope*self.frame.u[1])
+            faces.append((self.frame.poly(a,self.left,b,self.right),plane))
+            if lip is not None:
+                edges.append((LineString([(x,y),self.frame.xy(a,self.right)]),base_z+lip,base_z+za))
+        # No 5-cm visual backing: ordinary support is replaced to the exact toe.
+        # A full exterior flight alone does not establish a door opening/clearance.
+        return {'hole': self.area, 'faces': tuple(faces), 'edges': tuple(edges)}
+
     def pieces(self, base, *, terrain=None):
         """One exterior object, with upward faces (dry support) and visible risers.
 
@@ -136,15 +182,10 @@ class Transition:
                 if za==0: side=side[:3]
                 if rev: side.reverse()
                 face(side)
-        if self.kind=='ramp':
-            strip(self.toe,self.toe+self.run,0,self.rise)
-        else:
-            for i in range(self.tiers):
-                a=self.toe+i*self.run; z=(i+1)*self.rise; lip=z-self.bevel*.5
-                face([(a,right,i*self.rise),(a,left,i*self.rise),(a,left,lip),(a,right,lip)])
-                strip(a,a+self.bevel,lip,z)
-                strip(a+self.bevel,self.toe+(i+1)*self.run,z,z)
-        strip(self.upper-self.landing,self.upper,self.floor,self.floor)
+        for a,b,za,zb,lip in self._sections():
+            if lip is not None:
+                face([(a,right,lip),(a,left,lip),(a,left,za),(a,right,za)])
+            strip(a,b,za,zb)
         if terrain is not None and terrain.active:
             # The existing outer stair cheek stops against soil, not in midair.
             # Only vertical faces from base down to the actual terrain are added;
@@ -177,7 +218,7 @@ def resolve(rows, forms):
         ident,owner,kind = s['id'], s['building'], s['kind']
         if not all(isinstance(k,str) and k for k in (ident,owner,s['material'])) or ident in result:
             raise ValueError('invalid exterior transition identity')
-        if kind not in ('steps','curb','ramp'): raise ValueError('unknown exterior transition kind')
+        if kind not in ('steps','curb','ramp','threshold'): raise ValueError('unknown exterior transition kind')
         count=s['count']
         if type(count) is not int or not 1<=count<=128 or (kind!='steps' and count!=1):
             raise ValueError('invalid exterior transition count')

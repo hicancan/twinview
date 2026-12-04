@@ -59,7 +59,7 @@ class ExteriorTransitionsTest(unittest.TestCase):
             example(inward_bearing_deg=25)
 
     def test_other_authored_transitions_use_same_support_plane(self):
-        for kind in ('curb','ramp'):
+        for kind in ('curb','ramp','threshold'):
             with self.subTest(kind=kind):
                 e=example(kind=kind,count=1,rise_m=.08,run_m=1.2,nosing_m=0.)['example']
                 p,n,*_=e.pieces(2.).arrays()
@@ -71,6 +71,57 @@ class ExteriorTransitionsTest(unittest.TestCase):
                     self.assertAlmostEqual(abs(inclined[0,0]/inclined[0,2]),.08/1.2)
                 else:
                     self.assertEqual(set(p[:,2].round(2)),{2.,2.08})
+
+    def test_support_profile_is_the_structural_top_not_the_material_skin(self):
+        from dataclasses import replace
+        from shapely import union_all
+        e=example()['example']; base=-15.05
+        a=e.support_profile(base); faces=a['faces']
+        def values(p):
+            return [z+dx*(p.x-x)+dy*(p.y-y) for g,(x,y,z,dx,dy) in faces if g.covers(p)]
+        self.assertTrue(union_all([g for g,_ in faces]).equals_exact(a['hole'],1e-10) or
+                        union_all([g for g,_ in faces]).symmetric_difference(a['hole']).area<1e-11)
+        self.assertAlmostEqual(sum(g.area for g,_ in faces),a['hole'].area)
+        self.assertEqual(len(a['edges']),5)
+        # Source datum and toe are not a colour, visual backing or hidden base.
+        assert a['hole'].covers(Point(e.toe+.01,0)) and not e.ground_cut().covers(Point(e.toe+.01,0))
+        for i,(edge,lo,hi) in enumerate(a['edges']):
+            self.assertAlmostEqual(edge.length,4.)
+            self.assertAlmostEqual(lo,base+i*.14)
+            self.assertAlmostEqual(hi,base+(i+1)*.14-.01)
+            station=e.toe+(i+.5)*.45
+            self.assertEqual(len(values(Point(station,0))),1)
+            self.assertAlmostEqual(values(Point(station,0))[0],base+(i+1)*.14)
+        self.assertEqual(values(Point(e.upper+.01,0)),[])
+        self.assertEqual(values(Point(e.toe+1,e.left-.01)),[])
+        self.assertAlmostEqual(values(Point(e.upper-.1,0))[0],base+.70)
+        self.assertEqual(a,replace(e,material='decorative-paint').support_profile(base))
+        for invalid in [None,float('nan'),float('inf'),True]:
+            with self.assertRaises(ValueError): e.support_profile(invalid)
+
+    def test_ramp_plane_is_in_projected_xy_and_other_levels_are_not_smoothed(self):
+        from dataclasses import replace
+        from shapely.geometry import Point
+        from twinview_compile.entry_transitions import Basis
+        base,run,rise=7.,2.5,.17
+        for bearing in (0.,35.,121.,271.):
+            e=example(kind='ramp',count=1,rise_m=rise,run_m=run,nosing_m=0.)['example']
+            e=replace(e,frame=Basis.for_facing(bearing))
+            p=e.support_profile(base);self.assertEqual(len(p['faces']),2)
+            self.assertEqual(p['edges'],())
+            for u in (e.toe+.1,e.toe+run*.5,e.toe+run-.1,e.upper-.05):
+                for v in (-1.,0.,1.):
+                    x,y=e.frame.xy(u,v)
+                    hit=[z+dx*(x-ox)+dy*(y-oy) for g,(ox,oy,z,dx,dy) in p['faces'] if g.contains(Point(x,y))]
+                    self.assertEqual(len(hit),1)
+                    self.assertAlmostEqual(hit[0],base+min(rise,(u-e.toe)*rise/run))
+        for kind in ('steps','curb','threshold'):
+            e=example(kind=kind,count=1,rise_m=rise,nosing_m=0.)['example']
+            p=e.support_profile(base)
+            self.assertEqual(len(p['edges']),1)
+            self.assertEqual(p['edges'][0][1:],(base,base+rise))
+            self.assertTrue(all(plane[3:]==(0.,0.) for _,plane in p['faces']))
+            self.assertTrue(all(plane[2]==base+rise for _,plane in p['faces']))
 
     def test_bad_dimensions_or_missing_references_are_not_synthesized(self):
         for changes in [{'count':0},{'count':True},{'rise_m':float('nan')},
