@@ -100,3 +100,13 @@ def test_fill_accepts_joined_parts_without_overwriting_their_support(tmp_path):
     reserved = one.union(two)
     assert filled.intersection(reserved).area < 1.e-6
     assert filled.union(reserved).symmetric_difference(terrain.domain).area < 1.e-6
+
+def test_context_does_not_restore_cut_under_physical_transitions(tmp_path):
+    terrain = fixture()
+    extend(terrain, field(source(tmp_path)))
+    reserved = box(230, -13, 280, 18)  # A physical owner crosses the TIN/DEM seam.
+    parts = context_meshes(terrain, {}, 'grass', reserved_surfaces=[reserved])
+    filled = union_all([Polygon(tri[:, :2]) for _, part in parts
+                        for tri in np.asarray(part.arrays()[0]).reshape(-1, 3, 3)])
+    assert filled.intersection(reserved).area < 1.e-6
+    assert filled.union(reserved).symmetric_difference(terrain.domain).area < 1.e-6

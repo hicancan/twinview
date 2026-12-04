@@ -251,8 +251,11 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     palette_count = len(palette.meshes)
 
     # 4. eager: ground tiles and every building's coarse mass
-    roads = plan_roads(layers, local, rules, area)
-    paving = build_paving(layers, local, rules, area, plaza_entries, carriageway=roads.carriageway)
+    # A physical flight or ramp owns its footprint before flat surfacing.
+    entry_cuts = tuple(e.ground_cut() for e in entries.values())
+    roads = plan_roads(layers, local, rules, area, reserved_surfaces=entry_cuts)
+    paving = build_paving(layers, local, rules, area, plaza_entries,
+                          carriageway=roads.carriageway, reserved_surfaces=entry_cuts)
     roads.exclude_walk(paving.footprint)
     ground = surfaces(layers, local, rules, area, terrain=terrain, separate_owners=True)
     ground += list(courtyard_surfaces(courtyards, rules)) + landscape_parts
@@ -270,7 +273,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     if region := getattr(terrain, 'region', None):
         from .regional_terrain import context_meshes
         land_material = rules['layers']['campuses']
-        for corner, part in context_meshes(terrain, soup, land_material):
+        for corner, part in context_meshes(terrain, soup, land_material, reserved_surfaces=entry_cuts):
             eager.instances.append(Instance(palette_count + len(eager.meshes), *corner))
             eager.meshes.append(mesh_from(part, material_ids[land_material], corner))
     replaced = defaultdict(set)

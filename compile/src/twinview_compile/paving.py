@@ -73,7 +73,7 @@ def partition(zones, reserved, policy):
     return PhysicalPaving(union_all(covers), faces, kept)
 
 
-def build_paving(layers, local, rules, area, forecourt_entries, *, carriageway=None):
+def build_paving(layers, local, rules, area, forecourt_entries, *, carriageway=None, reserved_surfaces=()):
     """Derive map-anchored zones once, not from a second set of copied vertices."""
     from .forecourt import layout
     from .landmarks import surface_details
@@ -85,7 +85,7 @@ def build_paving(layers, local, rules, area, forecourt_entries, *, carriageway=N
         return PhysicalPaving(GeometryCollection(), (), {})
     policy = rules['paving_partition']
     extent = union_all([z.boundary for z in zones]).envelope
-    reserve = []
+    reserve = [g for g in reserved_surfaces if g.intersects(extent)]
     for name in policy['reserve_layers']:
         for f in layers[name]:
             g = local(shape(f['geometry']))

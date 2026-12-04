@@ -214,7 +214,7 @@ def _covered(parts):
     return union_all(geometries)
 
 
-def context_meshes(terrain, soup, material):
+def context_meshes(terrain, soup, material, *, reserved_surfaces=()):
     """One fill per missing region, containing no overlapping campus base faces."""
     from .ground import TILE_M
     region=terrain.region
@@ -222,6 +222,8 @@ def context_meshes(terrain, soup, material):
     tile=region.field.spec['mesh_tile_m']
     if any(v%TILE_M for v in (l,b,r,t)):
         raise ValueError('protected core must align with ground compiler tile edges')
+    reserved = union_all(reserved_surfaces)
+    outer_reserved = reserved.difference(box(l,b,r,t))
     parts={}
     def part_for(x,y):
         key=math.floor(x/tile),math.floor(y/tile)
@@ -233,6 +235,8 @@ def context_meshes(terrain, soup, material):
             patch=box(i*TILE_M,j*TILE_M,(i+1)*TILE_M,(j+1)*TILE_M)
             if (i,j) in soup:
                 patch=patch.difference(_covered(soup[i,j]))
+            if not reserved.is_empty:
+                patch=patch.difference(reserved)
             dest=part_for((i+.5)*TILE_M,(j+.5)*TILE_M)
             for p in get_parts(patch):
                 if p.geom_type=='Polygon' and p.area>1e-7:
@@ -240,7 +244,15 @@ def context_meshes(terrain, soup, material):
     for f in region.faces:
         a,b,c=f.points
         part=part_for((a[0]+b[0]+c[0])/3,(a[1]+b[1]+c[1])/3)
-        part.tri(*[(*p,f.height(*p)) for p in f.points],*f.points)
+        if outer_reserved.is_empty or not f.polygon.intersects(outer_reserved):
+            part.tri(*[(*p,f.height(*p)) for p in f.points],*f.points)
+            continue
+        for geom in get_parts(f.polygon.difference(outer_reserved)):
+            if geom.geom_type != 'Polygon' or geom.area <= 1.e-7:
+                continue
+            for tri in constrained_delaunay_triangles(geom).geoms:
+                points=tuple(tri.exterior.coords)[:3]
+                part.tri(*[(*p,f.height(*p)) for p in points],*points)
     for (i,j),p in sorted(parts.items()):
         if len(p):
             yield ((i+.5)*tile,(j+.5)*tile,0.),p

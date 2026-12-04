@@ -288,13 +288,13 @@ def append_road_tiles(ground, road_tiles):
 
 
 
-def plan_roads(layers, local, rules, area):
+def plan_roads(layers, local, rules, area, *, reserved_surfaces=()):
     """Construct the common road mask before plaza / vegetation ownership."""
     classes = rules.get('ways', {})
     groups = {}
     supports = []
     # Keep the ground beneath genuine elevated masses / open portals.
-    exclusions = []
+    exclusions = [g for g in reserved_surfaces if g.intersects(area)]
     for key in ('buildings','waters','sports'):
         for f in layers.get(key, ()):
             if key == 'buildings' and f['properties'].get('min_height_m',0) > 0:
