@@ -18,6 +18,7 @@ from .glazing import partition_glass
 from .ground import lake_relief, surfaces, tiles
 from .materials import resolve_wall_tones
 from .planting import plant
+from .vegetation import vegetation_rows
 from .room_windows import WindowRooms
 from .site_furniture import campus_letter_sign, sign_alphabet, layout as furniture_layout
 from .sports import layout as sport_layout, tiled_faces
@@ -184,13 +185,26 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     gate_path = landscape / 'gates.json'
     if gate_path.exists():
         landscape_placements.extend(gateway_layout(layers, local, load_json(gate_path)))
-    inferred_trees = plant(layers, local, rules, load_json(planting) if planting.exists() else {},
-                           campus, fixed=[pt for pt, _ in authored_trees], courtyards=courtyards,
+    planting_spec = load_json(planting) if planting.exists() else {}
+    inventory_path = landscape / 'vegetation.geojson'
+    inventory = load_json(inventory_path) if inventory_path.exists() else None
+    if inventory is not None and inventory.get('type') != 'FeatureCollection':
+        raise ValueError('vegetation.geojson must be a FeatureCollection')
+    observed_trees, vegetation_report = vegetation_rows(
+        [] if inventory is None else inventory['features'], layers, local, rules,
+        planting_spec, campus, fixed=[pt for pt, _ in authored_trees],
+    )
+    inferred_trees = plant(layers, local, rules, planting_spec,
+                           campus, fixed=[pt for pt, _ in authored_trees + observed_trees], courtyards=courtyards,
                            front_beds=front_beds, residence_beds=residence_beds, woodlands=load_json(woodlands) if woodlands.exists() else [])
-    for pt, p in authored_trees + inferred_trees:
+    inventory_placements = set()
+    for index, (pt, p) in enumerate(authored_trees + observed_trees + inferred_trees):
         params = {'height_m': float(round(p['height_m'])), 'crown_m': float(round(p['crown_m'])), 'seed': int(p.get('seed', 0)) % 3}
         component = f"tree-{p['species']}" + ('-autumn' if p.get('autumn') else '')
-        landscape_placements.append(grammar_mod.Placement(component, params, pt.x, pt.y, 0., p.get('yaw',0.)))
+        pl = grammar_mod.Placement(component, params, pt.x, pt.y, 0., p.get('yaw',0.))
+        landscape_placements.append(pl)
+        if len(authored_trees) <= index < len(authored_trees) + len(observed_trees):
+            inventory_placements.add(id(pl))
 
     life_path = landscape / 'ground-life.json'
     ground_props, flower_faces, life_report = ground_life.lay(
@@ -212,6 +226,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         return json.dumps([pl.component, params, slots], ensure_ascii=False, sort_keys=True), spec, params, slots
     uses = {}
     keys = {}
+    inventory_palettes = set()
     keyed = []                                   # (bid or None, placement, key, chunk anchor)
     for bid, b in built.items():
         for pl in b.placements:
@@ -222,6 +237,8 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         k = key_of(pl, 'tile-white')
         keys[k[0]] = k
         uses[k[0]] = uses.get(k[0], 0) + 1; keyed.append((None, pl, k, anchor))
+        if id(pl) in inventory_placements:
+            inventory_palettes.add(k[0])
 
     # Subobject annotation is orthogonal to appearance. Reserve only aliases
     # actually emitted, and only in a separately requested diagnostic pack.
@@ -243,7 +260,8 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
 
     palette, eager = Section(), Section()
     palette_ids = {}                             # (key, slot index) -> global mesh id
-    for k_text in sorted(t for t, n in uses.items() if n >= 2 and keys[t][1].get('delivery') != 'local'):
+    for k_text in sorted(t for t, n in uses.items()
+                         if (n >= 2 or t in inventory_palettes) and keys[t][1].get('delivery') != 'local'):
         k = keys[k_text]
         for s, (material, part) in enumerate(parts_of(k)):
             palette_ids[(k_text, s)] = len(palette.meshes)
@@ -415,6 +433,8 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         manifest['baked_ground_light'] = bake_ground(campus.bounds, solids, terrain.ground)
     if terrain.active:
         manifest['vertical_datum'] = terrain.datum
+    if vegetation_report.get('attribution'):
+        manifest['attributions'] = vegetation_report['attribution']
     if labels:
         inverse = lambda x, y: to_wgs(x + origin[0], y + origin[1])
         manifest['labels'] = build_labels(layers, local=local, to_wgs=inverse,
@@ -425,6 +445,10 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     if world_report:
         world_report.parent.mkdir(parents=True, exist_ok=True)
         report = {'context': exterior.report, 'ground': life_report}
+        if inventory is not None:
+            vegetation_report['legacy_authored_count'] = len(authored_trees)
+            vegetation_report['illustrative_count'] = len(inferred_trees)
+            report['vegetation'] = vegetation_report
         if authored_doors:
             report['doors'] = doors.report(apertures, held_doors)
         world_report.write_text(json.dumps(report, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
