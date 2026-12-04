@@ -152,6 +152,26 @@ python build-web.py --variant dual --library-only --out /path/to/sdk
 node tests/walk-browser.mjs CHROME /path/to/sdk /path/to/twin /path/to/space /path/to/receipt WebGL2 WebGPU
 ```
 
+The map authoring output and the walking SDK's published schema are not
+interchangeable. Rebuild an isolated replay fixture from the **same pinned**
+source as the pack (no production publication or extra assets):
+
+```sh
+python tests/camera-walk-fixture.py MAP_CHECKOUT MAP_CHECKOUT/build/space/仙林 SPACE
+WALK_TWIN_DIR=TWIN WALK_SPACE_DIR=SPACE CAMERA_RECEIPT_DIR=RECEIPTS \
+  cargo test --locked --test camera-world -- --ignored --nocapture
+CAMERA_AXIS_REPLAY=1 node tests/walk-browser.mjs CHROME SDK TWIN SPACE RECEIPTS WebGL2
+```
+
+The native replay checks the actual gate stance, shared camera clearances,
+and the terminal library 500 m pose; it can save the two renderer camera
+JSON files. The browser check captures the two fixed views through the
+public entry point. Neither implies that every scene waypoint is physically
+connected. To test that separately, give the native replay
+`WALK_AXIS_ROUTE_JSON` from the axis benchmark route generator. This
+enables a collision-driven walk and reports the exact first blocker
+instead of silently replaying poses beyond it.
+
 The synthetic fixtures test ramp and step support, wall sliding, water and void
 exclusion, room-threshold arrival, stairs, a vertical lift, 75° eye-level optics,
 reverse zoom and shared shader validation. The optional campus replay uses the derived published files
