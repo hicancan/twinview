@@ -64,3 +64,14 @@ def test_real_grade_shared_seams_tile_border_and_negative_space():
     assert masks['field'].intersection(masks['joint']).area < 1e-8
     assert masks['field'].union(masks['joint']).symmetric_difference(s.footprint).area < 1e-8
     assert masks['paint'].area == pytest.approx(1.)
+
+
+def test_tiny_ground_island_between_owner_masks_is_not_dropped():
+    domain = box(0,0,4,1)
+    island = box(2,0,2.1,1)
+    mask = box(1,0,3,1).difference(island)
+    soup = tiles([('grass',domain,0.)],domain.bounds,road_footprint=mask)
+    xyz = np.array(soup[0,0]['grass'].positions).reshape(-1,3,3)
+    area = union_all([Polygon(v[:,:2]) for v in xyz])
+    assert island.difference(area).area < 1e-7
+    assert area.symmetric_difference(domain.difference(mask)).area < 1e-7
