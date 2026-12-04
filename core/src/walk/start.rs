@@ -151,6 +151,9 @@ impl WalkController {
             next_turn: None,
         })?;
         self.foot = Some(foot);
+        // This relocation was explicitly landed and checked against the
+        // supplied pose. Do not treat it as a later external camera jump.
+        self.last_focus = Some(at);
         self.visual_support_z = Some(foot.position.z);
         self.velocity = DVec2::ZERO;
         self.yaw_pending = 0.;
