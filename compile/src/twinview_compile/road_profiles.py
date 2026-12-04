@@ -10,7 +10,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from math import hypot, isfinite
 
-from shapely import STRtree, constrained_delaunay_triangles, coverage_simplify, get_parts, line_merge, prepare, union_all
+from shapely import STRtree, constrained_delaunay_triangles, get_parts, line_merge, prepare, union_all
 from shapely.geometry import GeometryCollection, LineString, Point, box, shape
 from shapely.ops import polygonize, substring
 
@@ -329,15 +329,4 @@ def plan_roads(layers, local, rules, area):
         if not patch.is_empty:
             bands.append(_Band(profile,patch,tuple(_extend(l,radius*1.1) for l in merged)))
             owned = owned.union(patch)
-    tolerance=float(rules.get('road_boundary_tolerance_m',0.))
-    if not isfinite(tolerance) or not 0 <= tolerance <= .20:
-        raise ValueError('road boundary delivery tolerance must be at most 20 cm')
-    if tolerance and bands:
-        # Simplify each *shared* edge once, never each material independently.
-        # Reapply hard excludes after generalisation so a removed vertex cannot
-        # put a ribbon back under an occupied footprint or over mapped water.
-        geoms=[union_all(list(_polygons(b.domain))) for b in bands]
-        reduced=coverage_simplify(geoms,tolerance,simplify_boundary=True)
-        for band,geom in zip(bands,reduced,strict=True):
-            band.domain=geom.intersection(permitted)
     return RoadLayout(bands,supports,obstacles)
