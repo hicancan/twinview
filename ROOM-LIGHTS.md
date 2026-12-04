@@ -98,5 +98,11 @@ unchanged on the software Vulkan adapter.
 
 ![Teaching building 4 paired schedule / no schedule captures](benchmarks/night/proof/window-schedule.webp)
 
+Scene composition: hicancan / njupt-map (CC BY 4.0). Spatial source:
+© [OpenStreetMap contributors](https://www.openstreetmap.org/copyright),
+[ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/). Elevation source:
+Copernicus GLO-30, with its [notices and provenance](https://github.com/hicancan/njupt-map/blob/8b750586f836b19cb1b693770b3b9b294c3e9f6c/bindings/terrain/README.md).
+The image is a Twinview render, not a source photograph.
+
 Run unit checks with `python -B tests/room_lights.py`,
 `node --test tests/runtime.mjs`, and `cargo test --locked --lib room_schedule`.
