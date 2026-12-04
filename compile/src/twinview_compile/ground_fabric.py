@@ -1,7 +1,7 @@
 """One physical planar complex for road and paving, on the transmitted grid."""
 from collections import defaultdict
 import numpy as np
-from shapely import STRtree, constrained_delaunay_triangles, get_parts, linestrings, polygons, prepare, set_precision, union_all
+from shapely import STRtree, constrained_delaunay_triangles, get_parts, polygons, prepare, set_precision, union_all
 from shapely.affinity import scale as rescale
 from shapely.geometry import Point, box
 from shapely.ops import polygonize
@@ -25,14 +25,14 @@ def fabric_meshes(cells,tile,footprint,covers,height,normal_at,step):
         if domain.is_empty:continue
         prepare(domain)
         center=meshes[0][0]
-        ps=[]; ns=[]; mats=[]
+        ps=[]; mats=[]
         for _,m in meshes:
             pp=m.positions.reshape(-1,3,3)+center
             # True vertical geometry (banks / authentic risers) never enters
             # this explicitly declared common horizontal ownership layer.
-            ps.append(pp);ns.append(m.normals.reshape(-1,3,3))
+            ps.append(pp)
             mats.extend([m.material]*len(pp))
-        ps=np.concatenate(ps); ns=np.concatenate(ns)
+        ps=np.concatenate(ps)
         tris=polygons(ps[:,:,:2]);tree=STRtree(tris)
         # Retain every plane crease, crown station and original material
         # boundary, but do not make an internal flat diagonal a constraint.

@@ -7,20 +7,29 @@ import numpy as np
 from .pack import mesh_from
 
 
-def ground_meshes(soup, tile_m, material_ids, *, fabric=None):
+def ground_meshes(soup, tile_m, material_ids, *, fabric=None, independent_materials=()):
     """Encode one exact, power-of-two XYZ lattice over all ground tiles.
 
     Per-material bounds otherwise produce different decoded metres for the
     *same* authored position. Tile centres and lattice steps are binary-exact.
     Only the existing mesh scale/instance origin are used; no format change.
     """
-    out = []
+    out,independent = [],[]
     extent = 0.
     by_tile={}
     for i,j in sorted(set(soup) | (set(fabric[0]) if fabric else set())):
         materials=soup.get((i,j),{})
         xy = (tile_m*(i+.5),tile_m*(j+.5))
-        meshes = [mesh_from(part,material_ids[name],(*xy,0.)) for name,part in sorted(materials.items())]
+        meshes=[]
+        for name,part in sorted(materials.items()):
+            if name in independent_materials:
+                # A horizontal water mesh and its independent retaining wall
+                # do not support a walking body. Preserve their original tile
+                # origin AND their own (per-mesh) scale, even at a dry shore.
+                corner=(i*tile_m,j*tile_m,0.)
+                independent.append((corner,mesh_from(part,material_ids[name],corner)))
+            elif len(part):
+                meshes.append(mesh_from(part,material_ids[name],(*xy,0.)))
         ordinary = [mesh_from(part,material_ids[name],(*xy,0.)) for name,part in
                     sorted((fabric[0].get((i,j),{}) if fabric else {}).items()) if len(part)]
         if not ordinary and not meshes:continue
@@ -33,6 +42,7 @@ def ground_meshes(soup, tile_m, material_ids, *, fabric=None):
         center=(*xy,float(base))
         out.extend((center,m) for m in meshes)
         if ordinary:by_tile[(i,j)]=[(center,m) for m in ordinary]
+    yield from independent
     if not out and not by_tile:
         return
     if out:node_edges(out)

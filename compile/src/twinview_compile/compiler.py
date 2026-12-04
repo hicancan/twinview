@@ -275,7 +275,13 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     def ground_height(x,y):
         return (terrain.ground(x,y) if terrain.active else 0.)+roads.surface_offset(x,y)
     from .ground_seams import ground_meshes
-    for center, mesh in ground_meshes(soup, TILE_M, material_ids, fabric=(physical,fabric,covers,ground_height,ground_normal)):
+    # Preserve source encoding for independent, non-walkable horizontal
+    # water meshes. A wall may also be used as a land material, so only the
+    # neutral, dedicated water-surface material is bypassed here.
+    water_materials = {'water'} | {s['water_material'] for s in rules.get('lake_relief',{}).values()
+                                 if isinstance(s,dict) and 'water_material' in s}
+    for center, mesh in ground_meshes(soup, TILE_M, material_ids, fabric=(physical,fabric,covers,ground_height,ground_normal),
+                                     independent_materials=water_materials):
         eager.instances.append(Instance(palette_count + len(eager.meshes), *center))
         eager.meshes.append(mesh)
     facade_cuts = defaultdict(list)
