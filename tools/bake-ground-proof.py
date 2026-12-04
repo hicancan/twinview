@@ -18,13 +18,19 @@ def write_json(path, obj, **options):
 
 
 def run_receipt(renderer, args, output):
+    peak_rss_kib = None
     with output.open('wb') as stdout, output.with_suffix('.stderr').open('wb') as stderr:
-        with subprocess.Popen([str(renderer), *args], stdout=stdout, stderr=stderr) as proc:
-            _, status, usage = os.wait4(proc.pid, 0)
-            proc.returncode = os.waitstatus_to_exitcode(status)
-    if proc.returncode:
-        raise RuntimeError(f'renderer exited {proc.returncode}; see {output.with_suffix(".stderr")}')
-    return {'receipt': json.loads(output.read_text()), 'peak_rss_kib_linux': usage.ru_maxrss}
+        if sys.platform == 'linux':
+            with subprocess.Popen([str(renderer), *args], stdout=stdout, stderr=stderr) as proc:
+                _, status, usage = os.wait4(proc.pid, 0)
+                proc.returncode = os.waitstatus_to_exitcode(status)
+                peak_rss_kib = usage.ru_maxrss
+            code = proc.returncode
+        else:
+            code = subprocess.run([str(renderer), *args], stdout=stdout, stderr=stderr).returncode
+    if code:
+        raise RuntimeError(f'renderer exited {code}; see {output.with_suffix(".stderr")}')
+    return {'receipt': json.loads(output.read_text()), 'peak_rss_kib_linux': peak_rss_kib}
 
 
 def main():
