@@ -520,6 +520,14 @@ impl TwinRenderer {
         Ok(serde_json::to_string(&result).context("encode picked entity")?)
     }
 
+    /// Derive the sun from this scene's WGS84 origin and an ISO date/time.
+    /// Offset-free values are interpreted in Beijing, as in the web and Windows hosts.
+    pub fn set_time(&self, iso: String) -> std::result::Result<(), TwinRenderError> {
+        let mut s = self.state()?;
+        s.solar = s.scene.manifest.sun(&iso)?;
+        Ok(())
+    }
+
     pub fn set_sun(&self, altitude: f64, azimuth: f64) -> std::result::Result<(), TwinRenderError> {
         self.state()?.solar = light(altitude,azimuth)?;
         Ok(())
@@ -533,6 +541,26 @@ impl TwinRenderer {
         let State {scene,attached,..} = &mut *s;
         scene.set_lights(&keys)?;
         if let Some(view)=attached { view.gpu.reload(scene); }
+        Ok(())
+    }
+
+    /// Use an existing release's interval-only JSON. None clears emission and the schedule.
+    pub fn set_room_light_schedule(&self, json: Option<String>, iso: String) -> std::result::Result<(), TwinRenderError> {
+        let mut s = self.state()?;
+        let State {scene,attached,..} = &mut *s;
+        if scene.set_room_light_schedule(json.as_deref(), &iso)? {
+            if let Some(view) = attached { view.gpu.reload(scene); }
+        }
+        Ok(())
+    }
+
+    /// The host supplies the same scene instant as the clock or time slider.
+    pub fn update_room_light_schedule(&self, iso: String) -> std::result::Result<(), TwinRenderError> {
+        let mut s = self.state()?;
+        let State {scene,attached,..} = &mut *s;
+        if scene.update_room_light_schedule(&iso)? {
+            if let Some(view) = attached { view.gpu.reload(scene); }
+        }
         Ok(())
     }
 

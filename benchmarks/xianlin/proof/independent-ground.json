@@ -1,0 +1,9 @@
+{
+  "water_z_m": -17.0,
+  "crest_z_m": -16.5,
+  "quantized_tolerance_m": 0.02,
+  "water_vertex_count": 237,
+  "shore_vertex_count": 316,
+  "dry_overlap_m2": 0.0,
+  "common_building_bases": 117
+}

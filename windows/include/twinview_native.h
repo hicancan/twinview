@@ -44,6 +44,12 @@ int32_t twinview_native_present(TwinviewNativeSession *);
 int32_t twinview_native_set_view(TwinviewNativeSession *, const TwinviewNativeView *);
 int32_t twinview_native_set_time(TwinviewNativeSession *, const uint8_t *iso8601, size_t length);
 int32_t twinview_native_set_lights(TwinviewNativeSession *, const uint32_t *room_indices, size_t count);
+/* Optional published schedule. Empty JSON clears emission and automatic lighting.
+   Call update with the same scene instant when moving the time slider or clock. */
+int32_t twinview_native_set_room_light_schedule(TwinviewNativeSession *,
+    const uint8_t *json, size_t json_len, const uint8_t *iso8601, size_t time_len);
+int32_t twinview_native_update_room_light_schedule(TwinviewNativeSession *,
+    const uint8_t *iso8601, size_t time_len);
 /* Normalized screen position, top-left origin. UINT32_MAX means no building. */
 int32_t twinview_native_pick(TwinviewNativeSession *, float x, float y, uint32_t *building);
 int32_t twinview_native_stats(TwinviewNativeSession *, TwinviewNativeFrameStats *);

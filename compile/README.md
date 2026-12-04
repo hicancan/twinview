@@ -83,3 +83,29 @@ door leaf, or level of detail. A threshold row is a **measured or authored**
 single raised surface; it neither identifies a door opening nor grants indoor
 passage or clearance. Keep protected water/voids and building apertures in
 their own existing contracts.
+
+## Optional baked ground lighting
+
+For an author adapter that opts in with `baked_ground_light=True`, the compiler
+also derives a bounded RG8 diffuse sky-visibility map from the same local
+terrain and authorised building-form polygons/roof heights. The compiler
+samples 16 azimuths within 80 m, with an outside-field halo. It uses a visible
+column envelope; it does not model overhang transmission, reflected light,
+species-specific canopy opacity, or photograph-derived textures. The field
+only modulates ambient near the ground, so current-time direct shadows still
+come from the renderer's cascades. Unmodified adapters retain the legacy
+pack. See [the wire contract](../format/README.md#optional-baked-ground-lighting).
+
+The following proof builds once from an unmodified njupt-map checkout and
+uses byte-identical geometry, camera and time for both images:
+
+```sh
+PYTHONPATH=compile/src uv run --project compile --locked --extra diagnostics python \
+  tools/bake-ground-proof.py --map /path/to/njupt-map --out results/bake-proof \
+  --renderer /path/to/render
+```
+
+Add `--bench` for paired native frame times with completed GPU work. The proof
+records author revision, shared geometry SHA-256, texture/download bytes,
+quantization error against the authored terrain, image difference and native
+process peak RSS on Linux. These are not field-survey or phone benchmarks.

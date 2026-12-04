@@ -1,7 +1,7 @@
 //! NativeActivity host. The renderer and NJTS decoder are shared with desktop.
 use crate::{
     gpu::Renderer,
-    scene::{sun, Camera, Manifest, Scene},
+    scene::{Camera, Manifest, Scene},
 };
 use anyhow::{ensure, Context, Result};
 use glam::{Quat, Vec2, Vec3};
@@ -205,7 +205,7 @@ struct App {
 impl App {
     fn clock(&mut self, clock: usize) -> Result<()> {
         self.time = clock;
-        self.solar = sun(CLOCKS[clock])?;
+        self.solar = self.offline.scene.manifest.sun(CLOCKS[clock])?;
         self.offline
             .scene
             .set_lights(if clock == 2 { &self.offline.rooms } else { &[] })?;
@@ -442,12 +442,14 @@ fn run(android: AndroidApp) -> Result<()> {
     let mut b = EventLoop::builder();
     b.with_android_app(android.clone());
     let loop_ = b.build()?;
+    let offline = Offline::open(&android)?;
+    let solar = offline.scene.manifest.sun(CLOCKS[0])?;
     let mut app = App {
-        offline: Offline::open(&android)?,
+        offline,
         view: None,
         pose: Pose::preset(false)?,
         time: 0,
-        solar: sun(CLOCKS[0])?,
+        solar,
         start: Instant::now(),
         next: Instant::now(),
         focused: false,

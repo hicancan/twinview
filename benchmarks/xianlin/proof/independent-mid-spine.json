@@ -1,0 +1,15 @@
+{
+  "camera_sha256": "b5bdb60a3c3706bcd0726d185fa71ef2f63ef92d6bb9c04c80f7ba3288add7fb",
+  "time": "2026-06-21T12:00:00+08:00",
+  "changed_fraction": 0.5368812692901235,
+  "rgb_mae": 0.6689800347222222,
+  "fixed_draw_calls": [
+    473,
+    494
+  ],
+  "fixed_peak_rss_kib": [
+    924724,
+    934556
+  ],
+  "limitation": "separate fixed renderer capture, not a walk or device-performance run"
+}

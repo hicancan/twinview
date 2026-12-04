@@ -804,6 +804,12 @@ fn wrap(v: f64) -> f64 {
     }
 }
 
+/// Signed rotation of true ENU into the campus map tangent frame.
+pub(crate) fn true_north_rotation([lng, lat]: LngLat) -> f64 {
+    let n = utm([lng, lat + DELTA_DEG]) - utm([lng, lat]);
+    -n.x.atan2(n.y)
+}
+
 // EPSG:32650 transverse Mercator; the supported map is the campus and its context.
 fn utm([lng, lat]: LngLat) -> DVec2 {
     const A: f64 = 6378137.;

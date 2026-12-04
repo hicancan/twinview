@@ -41,6 +41,8 @@ struct Frame {
     water: [f32; 4],
     presentation: [f32; 4],
     lamp_mapping: [f32; 4],
+    ground_bake_mapping: [f32; 4],
+    ground_bake_grade: [f32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -104,6 +106,8 @@ pub struct Renderer {
     visibility: OnceLock<Visibility>,
     night_lamps: Option<Batch>,
     lamp_mapping: [f32; 4],
+    ground_bake_mapping: [f32; 4],
+    ground_bake_grade: [f32; 4],
     lamp_count: usize,
 }
 fn texture(
@@ -623,6 +627,7 @@ impl Renderer {
                 (fr, tex(w::TextureSampleType::Float { filterable: true })),
                 (fr, w::BindingType::Sampler(w::SamplerBindingType::Filtering)),
                 (vx,tex(w::TextureSampleType::Uint)),
+                (fr, tex(w::TextureSampleType::Float { filterable: true })),
             ],
         );
         let sl = layout(&d, &[(vx, uni),(vx,tex(w::TextureSampleType::Uint))]);
@@ -703,6 +708,26 @@ impl Renderer {
             min_filter: w::FilterMode::Linear,
             ..Default::default()
         });
+        let (ground_bake_size, ground_bake_pixels, ground_bake_mapping, ground_bake_grade) =
+            if let Some(field) = &scene.manifest.baked_ground_light {
+                (field.size(), field.pixels()?, field.mapping(), field.grade())
+            } else {
+                ([1, 1], vec![255, 0], [0.; 4], [0.; 4])
+            };
+        let ground_bake = d.create_texture(&w::TextureDescriptor {
+            label: Some("baked ground sky visibility"),
+            size: w::Extent3d { width: ground_bake_size[0], height: ground_bake_size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: w::TextureDimension::D2,
+            format: w::TextureFormat::Rg8Unorm,
+            usage: w::TextureUsages::TEXTURE_BINDING | w::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        q.write_texture(ground_bake.as_image_copy(), &ground_bake_pixels, w::ImageDataLayout {
+            offset: 0, bytes_per_row: Some(ground_bake_size[0]*2), rows_per_image: None,
+        }, ground_bake.size());
+        let ground_bake_view = ground_bake.create_view(&Default::default());
         let surf_group = group(
             &d,
             &sf,
@@ -714,6 +739,7 @@ impl Renderer {
                 sp(&comp),
                 tv(&lamp_field),
                 sp(&lamp_sampler),tv(&entity_view),
+                tv(&ground_bake_view),
             ],
         );
         let hdr = texture(&d, "linear compressed radiance", width, height, RG, true);
@@ -923,6 +949,8 @@ impl Renderer {
                 visibility: OnceLock::new(),
                 night_lamps,
                 lamp_mapping: lamp_ground.mapping,
+                ground_bake_mapping,
+                ground_bake_grade,
                 lamp_count: lamp_ground.count,
             },
             config,
@@ -1333,6 +1361,8 @@ impl Renderer {
                 water: lake.map_or([0.; 4], |p| [p.level, 1., 0., 0.]),
                 presentation: self.presentation,
                 lamp_mapping: self.lamp_mapping,
+                ground_bake_mapping: self.ground_bake_mapping,
+                ground_bake_grade: self.ground_bake_grade,
                 screen: [
                     self.width as f32,
                     self.height as f32,

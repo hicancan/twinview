@@ -11,6 +11,10 @@ async function host(canvas: HTMLCanvasElement, mapCamera: Camera) {
   if (roof) { renderer.project(roof); await renderer.visible([roof]); }
   const rooms = new Map<string, RoomState>([['仙林/教3-601','free']]);
   renderer.setRoomStates(rooms);
+  renderer.setRoomLightSchedule({schema:'twinview-room-lights/1',timezone:'Asia/Shanghai',rooms:[],days:{}});
+  const light: 'lit' | 'dark' | 'unknown' = renderer.roomLightStatus('仙林/教3-601', new Date());
+  void light;
+  renderer.setRoomLightSchedule(null);
   // @ts-expect-error invalid state values must not silently type-check
   renderer.setRoomStates(new Map([['仙林/教3-601','occupied']]));
   const xy = renderer.project([118.93,32.11,10]);

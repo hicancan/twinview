@@ -8,7 +8,7 @@ mod native {
     use twinview::{
         gpu::{Grade, Renderer},
         orbit,
-        scene::{sun, Camera, Manifest, Scene},
+        scene::{Camera, Manifest, Scene},
     };
     use glam::Vec3;
     use std::{
@@ -125,13 +125,24 @@ mod native {
             scene.set_lights(&serde_json::from_str::<Vec<usize>>(&l)?)?;
         }
         let time = value("--time").unwrap_or("2026-06-21T10:00:00+08:00".into());
-        let sun = sun(&time)?;
+        let room_light_bundle_bytes = if let Some(path) = value("--room-light-schedule") {
+            ensure!(value("--lights").is_none(), "choose manual lights or a schedule");
+            let size = fs::metadata(&path)?.len();
+            ensure!(size <= twinview::room_schedule::MAX_ROOM_LIGHT_BYTES as u64,
+                    "room schedule exceeds byte limit");
+            scene.set_room_light_schedule(Some(&fs::read_to_string(path)?), &time)?;
+            size
+        } else { 0 };
+        let sun = scene.manifest.sun(&time)?;
         let grade = match value("--grade").as_deref().unwrap_or("normal") {
             "normal" => Grade::Normal,
             "dark" => Grade::Dark,
             _ => anyhow::bail!("grade must be normal or dark"),
         };
         let bench = std::env::args().any(|a| a == "--bench");
+        let bench_s = value("--bench-seconds").map_or(Ok(30.), |s| s.parse::<f64>())?;
+        ensure!((1. ..=120.).contains(&bench_s), "bench duration must be 1 to 120 seconds");
+        let static_cam = value("--camera").is_some();
         let axis = value("--axis");
         let dimension = |arg, default| -> Result<u32> {
             value(arg).map_or(Ok(default), |s| {
@@ -147,10 +158,6 @@ mod native {
         let cam = if let Some(ref plan) = plan {
             plan.first().clone()
         } else if let Some(p) = value("--camera") {
-            ensure!(
-                !bench,
-                "--bench uses the fixed orbit; use --width/--height for resolution"
-            );
             serde_json::from_slice(&fs::read(p)?)?
         } else {
             orbit(0., dimension("--width", 960)?, dimension("--height", 540)?)
@@ -198,7 +205,7 @@ mod native {
                 r.reload(&scene);
                 r.draw(&target, &cam, sun, 0.);
                 r.device.poll(wgpu::Maintain::Wait);
-                if r.detail_in_view(first_detail_id.unwrap(), &cam) {
+                if first_detail_id.is_some_and(|id| r.detail_in_view(id, &cam)) {
                     first_detail_ms = Some(start.elapsed().as_secs_f64() * 1000.);
                 }
             }
@@ -214,7 +221,7 @@ mod native {
             let mut duration_ms;
             loop {
                 let ts = begin.elapsed().as_secs_f32();
-                let c = orbit(ts, cam.width, cam.height);
+                let c = if static_cam { cam.clone() } else { orbit(ts, cam.width, cam.height) };
                 if visible(&mut scene, &c, &mut file, &mut bytes, usize::MAX)? {
                     r.reload(&scene);
                 }
@@ -224,7 +231,7 @@ mod native {
                 frames.push((now - previous).as_secs_f64() * 1000.);
                 previous = now;
                 duration_ms = (now - begin).as_secs_f64() * 1000.;
-                if duration_ms >= 30_000. {
+                if duration_ms >= bench_s * 1000. {
                     break;
                 }
             }
@@ -236,6 +243,8 @@ mod native {
                 "loaded_chunks": scene.loaded().count(),
                 "geometry_budget": r.geometry_budget(),
                 "renderer": "wgpu", "backend": r.adapter_name, "time": time,
+                "camera_mode": if static_cam { "locked" } else { "orbit" },
+                "room_light_bundle_bytes": room_light_bundle_bytes,
                 "width": cam.width, "height": cam.height, "duration_ms": duration_ms,
                 "frame_count": n, "first_frame_ms": first,
                 "first_frame_data_bytes": scene.manifest.eager.length,

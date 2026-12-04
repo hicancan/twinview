@@ -1,0 +1,45 @@
+{
+  "legacy_foliage_anchor_count": 2454,
+  "legacy_foliage_anchors_retained": 2454,
+  "before": {
+    "pack_bytes": 4109054,
+    "pack_sha256": "07385b02cb22160682e8ea1bac097a5b22f68e2c3a2bf2b616e2ad1d456bac7f",
+    "manifest_bytes": 145591,
+    "decoded_bytes": 14219704,
+    "eager_sha256": "6154b53bebf8038b576b82fb72e462f734f93b54a9f2a589b073aa4e76e38185",
+    "eager_bytes": 377199,
+    "eager_geometry_sha256": "efedba9fe78c03f3acafe2d519b7ef6accdbc61549cf006edaed1476c20a4784",
+    "palette_bytes": 120100,
+    "foliage_entries": 2454,
+    "palette_foliage_entries": 2452
+  },
+  "after": {
+    "pack_bytes": 4129731,
+    "pack_sha256": "0fede5bb4855fea6afda7e07ea8a6ecaed68d4ea06e72bfbe35afab9c3745b5b",
+    "manifest_bytes": 145922,
+    "decoded_bytes": 14302016,
+    "eager_sha256": "537240e35f15c31938cd9cbb88ad4982db7718239beef7475f19c9dc265ed5f5",
+    "eager_bytes": 377199,
+    "eager_geometry_sha256": "efedba9fe78c03f3acafe2d519b7ef6accdbc61549cf006edaed1476c20a4784",
+    "palette_bytes": 122338,
+    "foliage_entries": 3580,
+    "palette_foliage_entries": 3578
+  },
+  "eager_unchanged": true,
+  "attributed_anchor_count": 1126,
+  "packed_attributed_palette_anchors": 1126,
+  "missing_attributed_palette_anchors": 0,
+  "by_evidence_kind": {
+    "derived_wood": 1126
+  },
+  "by_source": {
+    "osm/way/224896150": 54,
+    "osm/way/224937739": 3,
+    "osm/way/224938414": 1068,
+    "osm/way/225203918": 1
+  },
+  "max_anchor_to_source_geometry_m": 0.0,
+  "delta_wire_bytes": 21008,
+  "delta_decoded_bytes": 82312,
+  "note": "Distances test containment/alignment to mapped geometry, not actual trunk positions or field accuracy."
+}

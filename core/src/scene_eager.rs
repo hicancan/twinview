@@ -183,7 +183,7 @@ impl Receiver {
             eager: Section{meshes:Vec::new(),instances:Vec::new()},
             palette:None, priority:header.terrain_priority,
             sections:BTreeMap::new(), hidden:HashSet::new(),
-            appearance:RoomAppearance::default(),
+            appearance:RoomAppearance::default(),room_schedule:None,
             building_meta:BuildingMetadata {
                 by_building:header.building_metadata,by_context:BTreeMap::new(),ground:None,fallback:0,
             },

@@ -1,0 +1,98 @@
+{
+  "LP_NUM_THREADS": 2,
+  "affinity": [
+    0,
+    1
+  ],
+  "arms": {
+    "baseline": {
+      "peak_rss_kib": 945192,
+      "render": {
+        "average_frame_ms": 523.0486886206896,
+        "backend": "Vulkan: llvmpipe (LLVM 19.1.7, 256 bits)",
+        "draw_calls_per_frame": 322.82758620689657,
+        "draw_counter": "wgpu RenderPass draw/draw_indexed calls",
+        "duration_ms": 30336.82394,
+        "duration_s": 30.33682394,
+        "first_detail_chunk": "-1_-6",
+        "first_detail_visible_ms": 1788.618557,
+        "first_frame_data_bytes": 377199,
+        "first_frame_decoded_eager_bytes": 1003092,
+        "first_frame_eager_wire_bytes": 377199,
+        "first_frame_ms": 1558.794048,
+        "first_frame_scene_bytes": 522790,
+        "frame_completion": "Device::poll(Maintain::Wait); completed GPU work; no frame pipelining",
+        "frame_count": 58,
+        "frames": 58,
+        "geometry_budget": {
+          "crown_instance_bytes": 116688,
+          "crown_instances": 2431,
+          "legacy_foliage_bytes": 66688008,
+          "mesh_bytes": 220874940
+        },
+        "height": 270,
+        "loaded_chunks": 192,
+        "manifest_bytes": 145591,
+        "mean_draw_calls": 322.82758620689657,
+        "mean_frame_ms": 523.0486886206896,
+        "mode": "native offscreen",
+        "p95_frame_ms": 742.598105,
+        "renderer": "wgpu",
+        "scene_bytes": 3625959,
+        "time": "2026-06-21T12:00:00+08:00",
+        "total_pack_bytes": 3480368,
+        "width": 480
+      },
+      "renderer": {
+        "bytes": 10159688,
+        "sha256": "c9a8b8126ed589de35b72d495e85f44a1ec457de979a494e7d15f2da4b9122be"
+      }
+    },
+    "candidate": {
+      "peak_rss_kib": 948896,
+      "render": {
+        "average_frame_ms": 521.6889447413793,
+        "backend": "Vulkan: llvmpipe (LLVM 19.1.7, 256 bits)",
+        "camera_mode": "orbit",
+        "draw_calls_per_frame": 336.3448275862069,
+        "draw_counter": "wgpu RenderPass draw/draw_indexed calls",
+        "duration_ms": 30257.958795,
+        "duration_s": 30.257958795,
+        "first_detail_chunk": "-1_-6",
+        "first_detail_visible_ms": 1905.279996,
+        "first_frame_data_bytes": 377199,
+        "first_frame_decoded_eager_bytes": 1003092,
+        "first_frame_eager_wire_bytes": 377199,
+        "first_frame_ms": 1722.294008,
+        "first_frame_scene_bytes": 560266,
+        "frame_completion": "Device::poll(Maintain::Wait); completed GPU work; no frame pipelining",
+        "frame_count": 58,
+        "frames": 58,
+        "geometry_budget": {
+          "crown_instance_bytes": 170736,
+          "crown_instances": 3557,
+          "legacy_foliage_bytes": 95346744,
+          "mesh_bytes": 221620056
+        },
+        "height": 270,
+        "loaded_chunks": 191,
+        "manifest_bytes": 183067,
+        "mean_draw_calls": 336.3448275862069,
+        "mean_frame_ms": 521.6889447413793,
+        "mode": "native offscreen",
+        "p95_frame_ms": 787.2444429999999,
+        "renderer": "wgpu",
+        "room_light_bundle_bytes": 0,
+        "scene_bytes": 3674274,
+        "time": "2026-06-21T12:00:00+08:00",
+        "total_pack_bytes": 3491207,
+        "width": 480
+      },
+      "renderer": {
+        "bytes": 10333168,
+        "sha256": "5de019bb03aac6f29fe10af9e7cd10eb02c9741acde8d55954b68ae5140e1a1c"
+      }
+    }
+  },
+  "classification": "one isolated Linux CPU/Vulkan sample per arm; no target hardware claim"
+}
