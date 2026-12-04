@@ -2,7 +2,7 @@
 use crate::{
     gpu::{Grade, Renderer},
     overlay::FloorMesh,
-    scene::{sun, Camera, Scene},
+    scene::{Camera, Scene},
     visibility::{VisibilityQuery, SLOT_COUNT},
 };
 use wasm_bindgen::prelude::*;
@@ -32,6 +32,7 @@ pub struct Viewer {
     gl: bool,
     renderer: Renderer,
     scene: Scene,
+    solar: Option<(String, glam::Vec3)>,
     config: wgpu::SurfaceConfiguration,
     upload: Option<crate::gpu::upload::Pending>,
     walking: Option<walk_bridge::WalkingHost>,
@@ -83,6 +84,7 @@ impl ViewerStartup {
         Ok(Viewer {
             surface, instance, gl, renderer, scene,
             config: config.ok_or_else(|| err("no surface configuration"))?,
+            solar: None,
             upload: None,
             walking: None,
             pending_floor: None,
@@ -310,7 +312,13 @@ impl Viewer {
         }
         let frame = self.surface.get_current_texture().map_err(err)?;
         let view = frame.texture.create_view(&Default::default());
-        let solar = sun(iso).map_err(err)?;
+        let solar = if let Some((_, v)) = self.solar.as_ref().filter(|(cached, _)| cached == iso) {
+            *v
+        } else {
+            let v = self.scene.manifest.sun(iso).map_err(err)?;
+            self.solar = Some((iso.to_owned(), v));
+            v
+        };
         if let Some(floor) = self.pending_floor.take() {
             self.renderer.install_floor(&self.scene, floor);
         }

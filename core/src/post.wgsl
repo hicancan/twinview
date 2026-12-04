@@ -25,7 +25,7 @@ fn ray(uv:vec2<f32>)->vec3<f32> {
     return normalize(w.xyz/w.w-f.eye.xyz);
 }
 // A single plane only supplies a neutral horizon outside the authored basemap,
- // including gaps beneath distant roads. No inferred buildings or terrain features.
+// including gaps beneath distant roads. No inferred buildings or terrain features.
 fn background(rd:vec3<f32>,sun:vec3<f32>,disk:f32)->vec3<f32> {
     if rd.z>=0.0 {
         return sky_radiance(rd,sun,disk)+vec3<f32>(sky_stars(rd,sun,1./f.screen.y)*disk);
@@ -34,7 +34,7 @@ fn background(rd:vec3<f32>,sun:vec3<f32>,disk:f32)->vec3<f32> {
     let atmosphere=haze_radiance(rd,sun);
     let day=daylight(sun.z);
     let ground=mix(vec3<f32>(0.010,0.017,0.024),vec3<f32>(0.13,0.155,0.10),day);
-    return mix(atmosphere,ground,exp(-travel*0.00077));
+    return mix(atmosphere,ground,aerial_transmittance(f.eye.z,-.75,travel));
 }
 fn screen_reflection(origin:vec3<f32>, refl:vec3<f32>, n:vec3<f32>, scale:f32)->vec4<f32> {
     var previous=0.2*scale;
@@ -189,8 +189,7 @@ fn morning_surface(display:vec3<f32>, category:f32, amount:f32)->vec3<f32> {
         }
         color=mix(color,aa*.125,.23*smoothstep(.055,.34,contrast));
         color*=1.0-select(0.72,0.19,pixel.a<.68)*ao*.125;
-        let direction_density=mix(0.00018,0.00069,exp(-abs(direct.z)*5.0));
-        let transmittance=exp(-d*direction_density);
+        let transmittance=aerial_transmittance(f.eye.z,f.eye.z+at.z,d);
         color=mix(haze_radiance(direct,f.sun.xyz),color,transmittance);
     }
     color+=bloom*0.032;

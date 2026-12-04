@@ -21,7 +21,7 @@ use std::{
 };
 use twinview::{
     gpu::Renderer,
-    scene::{sun, Camera, Manifest, Scene},
+    scene::{Camera, Manifest, Scene},
 };
 
 const ABI: u32 = 1;
@@ -138,9 +138,9 @@ impl Session {
         );
         size(width, height, scale)?;
         let camera = view.camera(width, height)?;
-        let light = sun(iso)?;
         let manifest: Manifest =
             serde_json::from_slice(manifest).context("reading campus twin manifest")?;
+        let light = manifest.sun(iso)?;
         ensure!(
             manifest.pack_size()? == archive.len() as u64,
             "pack size disagrees with manifest"
@@ -334,7 +334,8 @@ pub unsafe extern "C" fn twinview_native_set_time(
     n: usize,
 ) -> i32 {
     guard(FAILED, || {
-        Session::from_handle(handle)?.light = sun(str::from_utf8(input(iso, n, 128)?)?)?;
+        let s = Session::from_handle(handle)?;
+        s.light = s.scene.manifest.sun(str::from_utf8(input(iso, n, 128)?)?)?;
         Ok(0)
     })
 }

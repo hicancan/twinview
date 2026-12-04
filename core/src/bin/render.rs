@@ -8,7 +8,7 @@ mod native {
     use twinview::{
         gpu::{Grade, Renderer},
         orbit,
-        scene::{sun, Camera, Manifest, Scene},
+        scene::{Camera, Manifest, Scene},
     };
     use glam::Vec3;
     use std::{
@@ -125,7 +125,7 @@ mod native {
             scene.set_lights(&serde_json::from_str::<Vec<usize>>(&l)?)?;
         }
         let time = value("--time").unwrap_or("2026-06-21T10:00:00+08:00".into());
-        let sun = sun(&time)?;
+        let sun = scene.manifest.sun(&time)?;
         let grade = match value("--grade").as_deref().unwrap_or("normal") {
             "normal" => Grade::Normal,
             "dark" => Grade::Dark,

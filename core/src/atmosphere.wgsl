@@ -35,8 +35,32 @@ fn sky_radiance(rd:vec3<f32>,sun:vec3<f32>,disk:f32)->vec3<f32>{
 }
 
 fn haze_radiance(direction:vec3<f32>,sun:vec3<f32>)->vec3<f32>{
-    let horizon=normalize(vec3<f32>(direction.xy,max(direction.z,0.)));
+    let horizontal=vec3<f32>(direction.xy,max(direction.z,0.));
+    // The exact downward ray has no horizon azimuth. Avoid normalize(0).
+    let horizon=horizontal*inverseSqrt(max(dot(horizontal,horizontal),1e-8));
     return sky_radiance(horizon,sun,0.);
+}
+
+// Analytic, height-dependent aerial perspective in local scene metres.
+// A low haze layer falls off exponentially above local Z=0. A thin uniform
+// component preserves depth at altitude. Coefficients are presentation
+// defaults, not a claim about the night's weather or measured visibility.
+fn aerial_transmittance(eye_z:f32,target_z:f32,distance_m:f32)->f32{
+    let scale_height=105.;
+    let bottom=min(eye_z,target_z);
+    let top=max(eye_z,target_z);
+    let separation=top-bottom;
+    let upper=max(top,0.);
+    let lower=max(bottom,0.);
+    let clear_fraction=clamp((upper-lower)/max(separation,.001),0.,1.);
+    let dz=(upper-lower)/scale_height;
+    // Stable mean of exp(-height/H) along the above-datum portion for flat,
+    // steep, rising and descending rays. The below-datum density is capped.
+    let mean_height=exp(-lower/scale_height);
+    let average_above=mean_height*select(
+        1.-dz*.5+dz*dz/6.,(1.-exp(-dz))/max(dz,.001),dz>=.01);
+    let density=select(mean_height,mix(1.,average_above,clear_fraction),separation>=.001);
+    return exp(-max(distance_m,0.)*(.000075+.00058*density));
 }
 
 fn surface_fresnel(facing:f32,water:bool)->f32{

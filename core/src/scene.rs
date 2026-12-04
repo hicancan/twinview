@@ -101,6 +101,12 @@ pub struct Manifest {
     pub doors: Option<crate::doors::DoorRegistry>,
 }
 impl Manifest {
+    /// Solar ray in this pack's renderer frame, for a UTC/offset-bearing
+    /// instant or an offset-free Beijing wall clock.
+    pub fn sun(&self, iso: &str) -> Result<Vec3> {
+        crate::solar::on_campus_grid(iso, self.origin_lonlat)
+    }
+
     pub fn pack_size(&self) -> Result<u64> {
         ensure!(
             self.format == "njupt-twin/2" && self.pack == "twin.pack" && self.materials.len() <= 64,
@@ -1367,35 +1373,9 @@ fn ray_bounds(o: Vec3, d: Vec3, low: Vec3, high: Vec3, limit: f32) -> bool {
     true
 }
 
+/// Compatibility entry point for times that do not have scene metadata.
 pub fn sun(iso: &str) -> Result<Vec3> {
-    use chrono::{DateTime, Datelike, FixedOffset, NaiveDateTime, TimeZone, Timelike};
-    let tz = FixedOffset::east_opt(8 * 3600).unwrap();
-    let t = DateTime::parse_from_rfc3339(iso)
-        .map(|t| t.with_timezone(&tz))
-        .or_else(|_| {
-            NaiveDateTime::parse_from_str(iso, "%Y-%m-%dT%H:%M:%S")
-                .map(|t| tz.from_local_datetime(&t).unwrap())
-        })
-        .with_context(|| format!("invalid ISO time: {iso}"))?;
-    let minute = (t.hour() * 60 + t.minute()) as f32 + t.second() as f32 / 60.;
-    let g = std::f32::consts::TAU / 365. * (t.ordinal0() as f32 + minute / 1440. - 0.5);
-    let eq = 229.18
-        * (0.000075 + 0.001868 * g.cos()
-            - 0.032077 * g.sin()
-            - 0.014615 * (2. * g).cos()
-            - 0.040849 * (2. * g).sin());
-    let dec = 0.006918 - 0.399912 * g.cos() + 0.070257 * g.sin() - 0.006758 * (2. * g).cos()
-        + 0.000907 * (2. * g).sin()
-        - 0.002697 * (3. * g).cos()
-        + 0.00148 * (3. * g).sin();
-    let ha = ((minute + eq + 4. * 118.93 - 8. * 60.) / 4. - 180.).to_radians();
-    let lat = 32.11f32.to_radians();
-    Ok(Vec3::new(
-        -dec.cos() * ha.sin(),
-        lat.cos() * dec.sin() - lat.sin() * dec.cos() * ha.cos(),
-        lat.sin() * dec.sin() + lat.cos() * dec.cos() * ha.cos(),
-    )
-    .normalize())
+    crate::solar::on_campus_grid(iso, None)
 }
 pub fn rgb(s: &str) -> Result<[f32; 3]> {
     let s = s.strip_prefix('#').unwrap_or(s);

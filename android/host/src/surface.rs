@@ -520,6 +520,14 @@ impl TwinRenderer {
         Ok(serde_json::to_string(&result).context("encode picked entity")?)
     }
 
+    /// Derive the sun from this scene's WGS84 origin and an ISO date/time.
+    /// Offset-free values are interpreted in Beijing, as in the web and Windows hosts.
+    pub fn set_time(&self, iso: String) -> std::result::Result<(), TwinRenderError> {
+        let mut s = self.state()?;
+        s.solar = s.scene.manifest.sun(&iso)?;
+        Ok(())
+    }
+
     pub fn set_sun(&self, altitude: f64, azimuth: f64) -> std::result::Result<(), TwinRenderError> {
         self.state()?.solar = light(altitude,azimuth)?;
         Ok(())
