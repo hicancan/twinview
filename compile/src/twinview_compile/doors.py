@@ -155,9 +155,9 @@ def resolve(features, *, records, rooms, plates, footprints, masses, bases, terr
                 or type(inferred) is not bool or type(closed) is not bool
                 or not _number(height) or not 1.8 <= height <= 5.
                 or type(leaves) is not int or leaves not in (1, 2)
+                or not _number(width) or not .49 <= width <= 4.
                 or (reveal_ok and (abs(width-1.8) > 1e-8 or abs(height-2.4) > 1e-8 or leaves != 2))
                 or not isinstance(source, dict) or not _text(source.get('position')) or not _text(source.get('width'))
-                or not _number(width) or not .49 <= width <= 4.
                 or g.get('type') != 'Point' or not isinstance(anchor, list) or len(anchor) != 2
                 or not all(_number(v) for v in anchor) or not -180 <= anchor[0] <= 180
                 or not -90 <= anchor[1] <= 90):

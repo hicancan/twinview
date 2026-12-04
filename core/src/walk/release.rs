@@ -452,13 +452,26 @@ pub(super) fn walk_site(
                     t.surface == WalkSurface::Floor(key.clone())
                         && DVec2::from_array(t.xy).distance(anchor) <= REFERENCE_TOLERANCE_M
                 };
-                if let Some([target]) = targets.get(rid).map(Vec::as_slice) {
-                    if positions.get(*target).is_some_and(coincident)
-                        && door_edges.get(target).is_some_and(|peers| {
-                            peers.iter().filter(|&&i| coincident(&positions[i])).count() == 1
-                        })
+                if let Some(room_targets) = targets.get(rid) {
+                    // A room may have several distinct public thresholds. Bind
+                    // this aperture to exactly one of them, on its own floor;
+                    // an ambiguous or malformed label cannot open a wall.
+                    let floor = WalkSurface::Floor(key.clone());
+                    if !room_targets
+                        .iter()
+                        .all(|i| positions.get(*i).is_some_and(|t| t.surface == floor))
                     {
-                        room_apertures.entry(rid).or_default().push(d);
+                        continue;
+                    }
+                    let mut matched = room_targets.iter().filter(|i| coincident(&positions[**i]));
+                    if let Some(target) = matched.next() {
+                        if matched.next().is_none()
+                            && door_edges.get(target).is_some_and(|peers| {
+                                peers.iter().filter(|&&i| coincident(&positions[i])).count() == 1
+                            })
+                        {
+                            room_apertures.entry(rid).or_default().push(d);
+                        }
                     }
                 }
             } else if let Some(id) = &d.entrance {
@@ -684,6 +697,40 @@ mod tests {
             !passage(&check(&registry, &fake), 0.),
             "the room target must identify this specific threshold"
         );
+        // A second independently drawn threshold on the same wall must
+        // neither disable the first nor open the wall between them.
+        let mut two = n.clone();
+        let second = [117.00035, 31.0002];
+        for _ in 0..2 {
+            two["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!([second[0], second[1], -1, 8., "c/b"]));
+        }
+        two["targets"]["c/r"] = json!([5, 3]); // label order is immaterial
+        two["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!([5, 6, 0., 1, -1, "door"]));
+        let delta = (local(second) - local(anchor)).dot(u);
+        let mut reg2 = registry.clone();
+        let mut door2 = reg2.apertures[0].clone();
+        door2.id = "c/r/door/02".into();
+        door2.anchor = second;
+        door2.span = door2
+            .span
+            .map(|p| (DVec2::from_array(p) + u * delta).to_array());
+        reg2.apertures.push(door2);
+        let both = check(&reg2, &two);
+        assert!(passage(&both, 0.) && passage(&both, delta));
+        assert!(!passage(&both, delta * 0.5));
+        reg2.apertures[1].closed = true;
+        let one = check(&reg2, &two);
+        assert!(passage(&one, 0.) && !passage(&one, delta));
+        two["targets"]["c/r"] = json!([3, 3, 5]);
+        assert!(!passage(&check(&reg2, &two), 0.), "ambiguous anchor");
+        two["targets"]["c/r"] = json!([3, 9999]);
+        assert!(!passage(&check(&reg2, &two), 0.), "invalid target");
         registry.apertures[0].closed = true;
         assert!(!passage(&check(&registry, &n), 0.));
         registry.apertures[0].closed = false;

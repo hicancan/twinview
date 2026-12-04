@@ -57,6 +57,15 @@ class DoorTests(unittest.TestCase):
                 self.assertFalse(rows)
                 self.assertEqual(list(held.values()), [expected])
 
+    def test_malformed_nominal_exterior_width_is_rejected_before_geometry(self):
+        for width in (None, '1.8', True, float('nan')):
+            with self.subTest(width=width):
+                f = self.row((5, 0))
+                f['properties'].update(width_m=width, height_m=2.4, leaves=2)
+                f['properties']['source']['width'] = 'owner_nominal_double_leaf'
+                with self.assertRaisesRegex(ValueError, 'dimensions'):
+                    self.resolve([f])
+
     def test_exact_wall_cut_and_competing_solid_retain_original(self):
         row = self.resolve([self.row((5,0))])[0][0]
         part = Part('wall')
