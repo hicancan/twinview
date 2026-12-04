@@ -23,7 +23,7 @@ from .site_furniture import campus_letter_sign, sign_alphabet, layout as furnitu
 from .sports import layout as sport_layout, tiled_faces
 from .terrain import Terrain
 from .labels import build_labels
-from . import doors, ground_life, world_context
+from . import doors, entry_transitions, ground_life, world_context
 from .pack import COARSE, NONE, Instance, Section, mesh_from, write
 
 CHUNK_M = 128.
@@ -130,6 +130,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     for row in apertures:
         if 'entrance' in row:
             exterior_doors[row['building']].append(row)
+    entries = getattr(terrain, 'entry_transitions', {})
     # 1. build every building with a grammar
     built = {}
     for bid, g in grammars.items():
@@ -144,7 +145,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
             shells = mapped_shells(bid, footprint, shells, g.get('courtyard_override'))
         built[bid] = grammar_mod.build(g, records[bid]['properties'], shells, entrances, rooms, vocabulary,
                                        form_ids[bid], mass_labels.get(bid, {}) if label_parts else None,
-                                       window_rooms=window_rooms, storey_resolver=storey_resolver)
+                                       window_rooms=window_rooms, storey_resolver=storey_resolver, entry_transitions=entries)
         if terrain.active and not (g.get('map_clearance') or g.get('mass_finishes')):
             material = g.get('plinth', {}).get('material', 'stone-dark-grey')
             # Keep the decoration on land; no skirt around the lakeside deck or open portal.
@@ -252,6 +253,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     # 4. eager: ground tiles and every building's coarse mass
     ground = surfaces(layers, local, rules, area, terrain=terrain) + list(courtyard_surfaces(courtyards, rules)) + forecourts + landscape_parts
     linework = {(material,z) for material,_,z in landscape_parts if material != 'asphalt'}
+    ground = entry_transitions.cut_skin(ground, entries)
     soup = tiles(ground, area.bounds, relief=() if terrain.active else lake_relief(layers, local, rules),
                  linework=linework, terrain=terrain if terrain.active else None, water=water_surfaces)
     for (i, j), by_material in sorted(soup.items()):
@@ -259,15 +261,25 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         for material, part in sorted(by_material.items()):
             eager.instances.append(Instance(palette_count + len(eager.meshes), *corner))
             eager.meshes.append(mesh_from(part, material_ids[material], corner))
+    replaced = defaultdict(set)
+    for entry in entries.values():
+        # Tight local origin keeps small tread nosings and riser heights precise.
+        base = base_z[entry.owner]
+        corner = (*entry.frame.xy(entry.toe, (entry.left+entry.right)*.5), base)
+        eager.instances.append(Instance(palette_count + len(eager.meshes), *corner))
+        eager.meshes.append(mesh_from(entry.pieces(base), material_ids[entry.material], corner))
+        if entry.replace_form:
+            replaced[entry.owner].update(form_ids[entry.owner][entry.replace_form])
     facade_cuts = defaultdict(list)
     for bid in building_ids:
         if bid not in masses:
             continue
         g = grammars.get(bid, {})
-        coarse = coarse_parts(masses[bid], g.get('wall', 'tile-white'), g.get('roof', {}).get('material', 'roof-membrane'),
+        body = [m for m in masses[bid] if m not in replaced[bid]]
+        coarse = coarse_parts(body, g.get('wall', 'tile-white'), g.get('roof', {}).get('material', 'roof-membrane'),
                               clearance_soffit=g.get('map_clearance', False))
         if rows := exterior_doors.get(bid):
-            candidate = coarse_parts(masses[bid], g.get('wall', 'tile-white'),
+            candidate = coarse_parts(body, g.get('wall', 'tile-white'),
                                      g.get('roof', {}).get('material', 'roof-membrane'),
                                      clearance_soffit=g.get('map_clearance', False),
                                      preserve_openings=True)
