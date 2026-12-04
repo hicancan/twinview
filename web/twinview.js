@@ -17,12 +17,13 @@ function sizeFor(canvas) {
 
 /** Mount a reusable campus map. Disable built-in input for externally driven views. */
 export async function attach(canvas, {manifestUrl,packUrl,transparentSky = false,interactive = true,
-  camera,cameraLimits} = {}) {
+  camera,cameraLimits,adaptiveResolution = true} = {}) {
   if (!canvas?.ownerDocument || canvas.tagName !== 'CANVAS') throw new TypeError('expected an HTMLCanvasElement');
   if (inUse.has(canvas)) throw Error('This canvas already has a twinview renderer');
   if (!manifestUrl || !packUrl) throw new TypeError('manifestUrl and packUrl are required');
   if (typeof transparentSky !== 'boolean') throw new TypeError('transparentSky must be a boolean');
   if (typeof interactive !== 'boolean') throw new TypeError('interactive must be a boolean');
+  if (typeof adaptiveResolution !== 'boolean') throw new TypeError('adaptiveResolution must be a boolean');
   if (location.protocol === 'file:') throw Error('Use HTTPS or localhost, not a local index.html file');
   const epoch = performance.now(), abort = new AbortController();
   const transport = {bytes:0,requests:0,mode:null};
@@ -77,7 +78,7 @@ export async function attach(canvas, {manifestUrl,packUrl,transparentSky = false
     };
     active = createRuntime({canvas,viewer,manifest,reader,transport,variant,backend,adapter:viewer.adapter(),
       channel,
-      camera,cameraLimits,bindInput:handlers=>bindCameraInput(canvas,viewer.input_recognizer(),handlers,
+      camera,cameraLimits,adaptiveResolution,bindInput:handlers=>bindCameraInput(canvas,viewer.input_recognizer(),handlers,
         {interactive,report:e=>window.reportError ? window.reportError(e) : console.error(e)}),
       env:{epoch,size:()=>measured,measure:onResize,now:()=>performance.now(),
         reducedMotion:()=>window.matchMedia('(prefers-reduced-motion: reduce)').matches,

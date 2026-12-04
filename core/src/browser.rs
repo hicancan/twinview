@@ -275,6 +275,20 @@ impl Viewer {
         self.renderer.reload(&self.scene);
         Ok(())
     }
+    pub fn observe_frame(&mut self, stamp_ms: f64) {
+        self.renderer.observe_frame(stamp_ms);
+    }
+
+    pub fn reset_frame_timing(&mut self) {
+        self.renderer.reset_frame_timing();
+    }
+
+    pub fn raster_metrics(&self) -> Vec<f64> {
+        let (width, height) = self.renderer.raster_size();
+        vec![f64::from(width), f64::from(height), self.renderer.render_target_bytes() as f64,
+            crate::quality::FRAME_TARGET_MS]
+    }
+
     pub fn frame(&mut self, json: &str, iso: &str, t: f32) -> Result<u32, JsValue> {
         let c: Camera = serde_json::from_str(json).map_err(err)?;
         c.check().map_err(err)?;

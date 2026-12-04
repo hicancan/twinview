@@ -2,6 +2,7 @@
 use crate::{
     look::{Crown, GeometryBudget, WaterPlane, CROWN_CARDS},
     night::NightGround,
+    quality::{raster_size, FrameBudget},
     overlay::{FloorInput, FloorMesh, PickedEntity, RouteGeometry, RouteInput, RouteStyle},
     walk::{GroundGuide, WalkFrame, WalkWorld},
     overlay_gpu::OverlayGpu,
@@ -95,6 +96,10 @@ pub struct Renderer {
     mirror_sampler: w::Sampler,
     width: u32,
     height: u32,
+    presentation_size: (u32, u32),
+    frame_budget: FrameBudget,
+    upscaler: Option<Upscaler>,
+    scaled_color: Option<ScaledColor>,
     last_depth: Mutex<Option<PresentedDepth>>,
     visibility: OnceLock<Visibility>,
     night_lamps: Option<Batch>,
@@ -129,6 +134,61 @@ fn texture(
         view_formats: &[],
     })
     .create_view(&Default::default())
+}
+/// Lazy: an unscaled renderer creates no extra pipeline or color allocation.
+struct Upscaler {
+    pipeline: w::RenderPipeline,
+    layout: w::BindGroupLayout,
+    sampler: w::Sampler,
+}
+struct ScaledColor {
+    view: w::TextureView,
+    group: w::BindGroup,
+}
+impl Upscaler {
+    fn new(d: &w::Device, format: w::TextureFormat) -> Self {
+        let shader = d.create_shader_module(w::ShaderModuleDescriptor {
+            label: Some("presentation upscale"),
+            source: w::ShaderSource::Wgsl(include_str!("upscale.wgsl").into()),
+        });
+        let pipeline = d.create_render_pipeline(&w::RenderPipelineDescriptor {
+            label: Some("presentation upscale"),
+            layout: None,
+            vertex: w::VertexState {
+                module: &shader,
+                entry_point: "vs",
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(w::FragmentState {
+                module: &shader,
+                entry_point: "fs",
+                targets: &[Some(w::ColorTargetState { format, blend: None, write_mask: w::ColorWrites::ALL })],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview: None,
+        });
+        let layout = pipeline.get_bind_group_layout(0);
+        let sampler = d.create_sampler(&w::SamplerDescriptor {
+            label: Some("bilinear presentation upscale"),
+            mag_filter: w::FilterMode::Linear,
+            min_filter: w::FilterMode::Linear,
+            ..Default::default()
+        });
+        Self { pipeline, layout, sampler }
+    }
+
+    fn target(&self, d: &w::Device, format: w::TextureFormat, width: u32, height: u32) -> ScaledColor {
+        let view = texture(d, "scaled final color", width, height, format, true);
+        let group = group(d, &self.layout, &[
+            w::BindingResource::TextureView(&view),
+            w::BindingResource::Sampler(&self.sampler),
+        ]);
+        ScaledColor { view, group }
+    }
 }
 struct MirrorTargets {
     color: w::Texture,
@@ -855,6 +915,10 @@ impl Renderer {
                 mirror_sampler,
                 width,
                 height,
+                presentation_size: (width, height),
+                frame_budget: FrameBudget::default(),
+                upscaler: None,
+                scaled_color: None,
                 last_depth: Mutex::new(None),
                 visibility: OnceLock::new(),
                 night_lamps,
@@ -1127,12 +1191,49 @@ impl Renderer {
         lamps.draw(pass);
         1
     }
+    /// Resize the host's presentation, not its adaptive raster scale.
     pub fn resize(&mut self, width: u32, height: u32) {
-        if self.width == width && self.height == height {
+        self.presentation_size = (width, height);
+        self.resize_raster();
+    }
+
+    /// Interactive hosts call this once per presented frame, with the
+    /// monotonic frame-start timestamp. Offline/reference renders stay at 1:1.
+    pub fn observe_frame(&mut self, start_ms: f64) {
+        let previous_scale = self.frame_budget.scale();
+        if self.frame_budget.observe(start_ms) != previous_scale {
+            self.resize_raster();
+        }
+    }
+
+    pub fn reset_frame_timing(&mut self) {
+        self.frame_budget.reset_timing();
+    }
+
+    pub fn raster_size(&self) -> (u32, u32) { (self.width, self.height) }
+
+    /// Render-attachment bytes, including fixed shadows, excluding the
+    /// swapchain and driver allocation padding. Not total device memory.
+    pub fn render_target_bytes(&self) -> u64 {
+        let pixels = u64::from(self.width) * u64::from(self.height);
+        let mirror_pixels = u64::from(self.width.div_ceil(2)) * u64::from(self.height.div_ceil(2));
+        let shadow_pixels = u64::from(SHADOW_SIZE).pow(2) * 2;
+        let scaled_bpp = if self.scaled_color.is_some() { self.format.block_copy_size(None).unwrap_or(4) } else { 0 };
+        pixels * (12 + u64::from(scaled_bpp)) + mirror_pixels * 8 + shadow_pixels * 4
+    }
+
+    fn resize_raster(&mut self) {
+        let (width, height) = raster_size(self.presentation_size.0, self.presentation_size.1, self.frame_budget.scale());
+        let scaled = (width, height) != self.presentation_size;
+        if self.width == width && self.height == height && self.scaled_color.is_some() == scaled {
             return;
         }
         self.width = width;
         self.height = height;
+        self.scaled_color = scaled.then(|| {
+            self.upscaler.get_or_insert_with(|| Upscaler::new(&self.device, self.format))
+                .target(&self.device, self.format, width, height)
+        });
         *self.last_depth.get_mut().unwrap() = None;
         let d = &self.device;
         self.hdr = texture(d, "radiance", width, height, RG, true);
@@ -1253,6 +1354,7 @@ impl Renderer {
             }),
             stencil_ops: None,
         };
+        let color = self.scaled_color.as_ref().map_or(target, |scaled| &scaled.view);
         let mut draws = 1; // full-screen resolve
         for j in 0..2 {
             self.queue.write_buffer(
@@ -1338,7 +1440,7 @@ impl Renderer {
             let mut p = e.begin_render_pass(&w::RenderPassDescriptor {
                 label: Some("SSAO + bloom + AA + filmic output"),
                 color_attachments: &[Some(w::RenderPassColorAttachment {
-                    view: target,
+                    view: color,
                     resolve_target: None,
                     ops: op(w::Color::BLACK),
                 })],
@@ -1351,11 +1453,11 @@ impl Renderer {
             p.draw(0..3, 0..1);
         }
         if self.overlays.active() {
-            self.overlays.prepare(&self.queue, cam, sun);
+            self.overlays.prepare(&self.queue, cam, sun, (self.width, self.height));
             let mut pass = e.begin_render_pass(&w::RenderPassDescriptor {
                 label: Some("draped routes and selected floor"),
                 color_attachments: &[Some(w::RenderPassColorAttachment {
-                    view: target, resolve_target: None,
+                    view: color, resolve_target: None,
                     ops: w::Operations { load: w::LoadOp::Load, store: w::StoreOp::Store },
                 })],
                 depth_stencil_attachment: Some(w::RenderPassDepthStencilAttachment {
@@ -1367,6 +1469,23 @@ impl Renderer {
                 occlusion_query_set: None,
             });
             draws += self.overlays.draw(&mut pass);
+        }
+        if let Some((scaled, upscaler)) = self.scaled_color.as_ref().zip(self.upscaler.as_ref()) {
+            let mut p = e.begin_render_pass(&w::RenderPassDescriptor {
+                label: Some("bilinear presentation upscale"),
+                color_attachments: &[Some(w::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: op(w::Color::TRANSPARENT),
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            p.set_pipeline(&upscaler.pipeline);
+            p.set_bind_group(0, &scaled.group, &[]);
+            p.draw(0..3, 0..1);
+            draws += 1;
         }
         self.queue.submit(Some(e.finish()));
         *last_depth = Some(PresentedDepth { vp, eye });

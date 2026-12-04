@@ -200,6 +200,7 @@ impl State {
     }
 
     fn frame(&mut self, now_ms: f64) -> Result<Option<PresentedFrame>> {
+        let stamp_ms = self.start.elapsed().as_secs_f64() * 1000.;
         let Some(viewport) = self.viewport() else { return Ok(None); };
         let target = {
             let view = self.attached.as_ref().expect("viewport requires a surface");
@@ -303,6 +304,7 @@ impl State {
         }
         view.gpu.set_walk_presentation(walking.as_ref().map(|w| &w.frame).filter(|f| f.first_person_weight >= 0.5));
         view.gpu.set_route_view(self.pose.zoom as f32, self.pixel_ratio)?;
+        view.gpu.observe_frame(stamp_ms);
         let texture_view = target.texture.create_view(&Default::default());
         let draws = view.gpu.draw(&texture_view, &camera, self.solar, self.start.elapsed().as_secs_f32());
         target.present();

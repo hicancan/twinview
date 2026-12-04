@@ -24,7 +24,7 @@ function encoded(value, label) {
   return JSON.stringify(value);
 }
 export function createRuntime({canvas,viewer,manifest,reader,transport,variant,backend,adapter,
-  camera: initialCamera,cameraLimits,bindInput,channel,env}) {
+  camera: initialCamera,cameraLimits,bindInput,channel,adaptiveResolution=true,env}) {
   const origin = [...manifest.origin_easting_northing];
   const labelDepth = labelVisibility(viewer,origin);
   const buildings = Object.freeze([...manifest.buildings]), rooms = Object.freeze([...manifest.rooms]);
@@ -35,7 +35,12 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
   let time = new Date().toISOString(), sceneJSON, toScreen, size, prior = null, fps = null, lastSample = -Infinity;
   let lastStats = null, first = null, firstDetail = null, drawnJSON, error = null;
   let requestId, dead = false, presentedId = null;
-  const resetTiming = () => { samples.length=0; prior=null; fps=null; lastSample=-Infinity; };
+  let frameIntervalMs = null, frameBuildMs = null;
+  const resetTiming = () => {
+    samples.length=0; prior=null; fps=null; lastSample=-Infinity;
+    frameIntervalMs=null; frameBuildMs=null;
+    if (adaptiveResolution) viewer.reset_frame_timing?.();
+  };
   const stopObservingVisibility = env.visibility?.(resetTiming);
   let roomModes = new Map(), nextRoomModes = null, highlight = null, changedHighlight = false;
   let hidden = new Set(), nextHidden = null;
@@ -131,13 +136,18 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
   }
   function notify(now) {
     if (now - lastSample > 240) { fps = intervals(samples); lastSample = now; }
+    const [rasterW,rasterH,targetBytes,frameBudgetMs=null] = viewer.raster_metrics?.() ?? [size.pxW,size.pxH,null];
+    const detailResidency = detail.residency?.();
     lastStats = Object.freeze({
       fps:fps?.fps ?? null,p95FrameMs:fps?.p95_frame_ms ?? null,
       sampleFrames:fps?.sample_frames ?? 0,backend,adapter,variant,
-      chunksLoaded:loaded.length,chunksTotal:manifest.chunks.length,packMode:transport.mode,
+      chunksLoaded:detailResidency?.residentCount ?? loaded.length,chunksTotal:manifest.chunks.length,packMode:transport.mode,
+      detailResidency:detailResidency ? Object.freeze(detailResidency) : null,
       packRequests:transport.requests,sceneBytes:transport.bytes,
       firstFrameMs:first,firstDetailMs:firstDetail,
-      viewportCss:Object.freeze([size.cssW,size.cssH]),renderSize:Object.freeze([size.pxW,size.pxH]),
+      viewportCss:Object.freeze([size.cssW,size.cssH]),renderSize:Object.freeze([rasterW,rasterH]),
+      presentationSize:Object.freeze([size.pxW,size.pxH]),renderTargetBytes:targetBytes,
+      frameIntervalMs,frameBuildMs,frameBudgetMs,
       sceneTime:time,error,
     });
     for (const callback of listeners) {
@@ -151,7 +161,10 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
     }});
   function draw(now, initial = false) {
     if (dead) return;
+    const drawStart = env.now();
     try {
+      const visible = !env.hidden();
+      if (!initial && visible && adaptiveResolution) viewer.observe_frame?.(now);
       camera.tick(now);
       if (dead) return;
       const walkingFrame=stepWalking(now);
@@ -191,11 +204,13 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
         firstDetail = now-started;
         presentedId = null;
       }
-      if (env.hidden()) {
+      if (!visible) {
         resetTiming();
       } else {
-        if (prior !== null && now > prior) {
-          samples.push(now-prior);
+        frameBuildMs = Math.max(0,env.now()-drawStart);
+        frameIntervalMs = prior !== null && now > prior ? now-prior : null;
+        if (frameIntervalMs !== null) {
+          samples.push(frameIntervalMs);
           if (samples.length > 120) samples.shift();
         }
         prior = now;
@@ -204,7 +219,8 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       detail.request(drawnJSON);
       // The camera, visible frame and consumer callbacks get first use of the
       // frame. Charge that work against its rAF timestamp before any upload.
-      detail.drain(now);
+      const target = lastStats.frameBudgetMs;
+      detail.drain(now,target ? now+target*0.8 : Infinity);
       if (!dead) requestId = env.raf(draw);
     } catch(e) {
       if (initial) throw e;

@@ -299,7 +299,7 @@ impl OverlayGpu {
                 .is_some_and(|r| r.vertices.iter().chain(&r.inside).any(Option::is_some))
     }
 
-    pub fn prepare(&self, queue: &w::Queue, camera: &Camera, sun: glam::Vec3) {
+    pub fn prepare(&self, queue: &w::Queue, camera: &Camera, sun: glam::Vec3, raster: (u32, u32)) {
         let sun_alt = sun.z.clamp(-1., 1.).asin().to_degrees();
         let dark = (8. - sun_alt) / 13. > 0.55;
         let angle = (90. - sun_alt.max(10.)).clamp(16., 34.).to_radians();
@@ -314,8 +314,8 @@ impl OverlayGpu {
             vp: camera.vp().to_cols_array(),
             floor: self.floor.as_ref().map_or([[0.; 4]; 5], FloorMesh::heights),
             pixels: [
-                camera.width as f32,
-                camera.height as f32,
+                raster.0 as f32,
+                raster.1 as f32,
                 self.format_srgb as u8 as f32,
                 self.floor.as_ref().map_or(0., |f| f.building_base),
             ],
@@ -328,7 +328,7 @@ impl OverlayGpu {
             for (buffer, rgba) in
                 self.paint_buffers
                     .iter()
-                    .zip(r.paint.values(dark, self.zoom, self.pixel_ratio))
+                    .zip(r.paint.values(dark, self.zoom, self.pixel_ratio * raster.1 as f32 / camera.height as f32))
             {
                 queue.write_buffer(buffer, 0, bytemuck::bytes_of(&rgba));
             }
