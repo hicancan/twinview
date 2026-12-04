@@ -1,6 +1,7 @@
 // Node 22+. All probes run serially against the included site and a fresh, isolated
 // Chrome profile per case. No user Chrome profile or shared debugging port is used.
 import assert from 'node:assert/strict';
+import {assertPackTransfers} from './browser-smoke-ranges.mjs';
 import {spawn,spawnSync} from 'node:child_process';
 import {once} from 'node:events';
 import {mkdtemp,readFile,writeFile,mkdir,rm} from 'node:fs/promises';
@@ -69,7 +70,7 @@ async function probe(c,url){
       const s=await evaluate('window.campusMetrics?.done||window.campusMetrics?.fatal ? window.campusMetrics:null');
       return s||false;
     },90000,300);
-    const {ready,done,variant,priority,loaded_chunks,first_detail_chunk,first_frame_range_count,ranges}=result;
+    const {ready,done,variant,priority,loaded_chunks,first_detail_chunk}=result;
     if(c==='proof') await capture('proof-detail');
     result.pick=done?await evaluate('window.campusPick(.5,.56)'):null;
     if(done)await capture(c);
@@ -80,20 +81,13 @@ async function probe(c,url){
     assert.deepEqual(problems,[]);assert.deepEqual(result.errors,[]);
     if(c==='missing'||c==='refused')assert.equal(result.probe,c);
     assert.equal(priority.length,manifest.chunks.length);assert.equal(new Set(priority).size,priority.length);
-    assert.equal(first_frame_range_count,1);assert.equal(first_detail_chunk,loaded_chunks[0]);
+    assert.equal(first_detail_chunk,loaded_chunks[0]);
     assert.ok(result.first_detail_visible_ms>result.first_frame_ms);
-    const ends=s=>[s.offset,s.offset+s.length-1];
-    assert.deepEqual(ranges.slice(0,2),[ends(manifest.eager),ends(manifest.palette)]);
-    assert.deepEqual(ranges.slice(2),loaded_chunks.map(id=>ends(manifest.chunks.find(ch=>ch.id===id))));
-    const packs=network.filter(r=>r.path.endsWith('.pack'));
-    assert.ok(packs.every(r=>r.status===206));assert.equal(packs.length,ranges.length);
-    assert.deepEqual(packs.map(p=>p.range.split('/')[0]),ranges.map(r=>'bytes '+r.join('-')));
-    assert.deepEqual(packs.map(p=>p.length),ranges.map(([a,b])=>b-a+1));
-    assert.ok(packs.every(p=>p.encoding==='identity'));
-    assert.equal(result.first_frame_scene_bytes, manifestBytes+packs[0].length);
+    const eagerBytes=assertPackTransfers(manifest,result);
+    assert.equal(result.first_frame_scene_bytes,manifestBytes+eagerBytes);
     assert.equal(result.first_frame_eager_wire_bytes, manifest.eager.length);
     assert.equal(result.first_frame_decoded_eager_bytes, manifest.eager.raw_length);
-    assert.deepEqual(result.first_frame_resources.filter(r=>r.url.endsWith('.pack')).map(r=>r.body),[packs[0].length]);
+    assert.deepEqual(result.first_frame_resources.filter(r=>r.url.endsWith('.pack')).map(r=>r.body),[eagerBytes]);
     const variants=c==='missing'?['dual']:c==='refused'?['webgpu-only','dual']:['webgpu-only'];
     assert.deepEqual(result.requested_variants,variants);assert.deepEqual(network.filter(r=>r.path.endsWith('.wasm')).map(r=>r.path.split('/')[2]),variants);
     assert.equal(variant,variants.at(-1));

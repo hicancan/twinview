@@ -4,7 +4,7 @@ import {detailStream} from './detail-stream.mjs';
 import {openRenderer} from './loader.mjs';
 import {packReader} from './pack.mjs';
 const query=new URLSearchParams(location.search), status=document.querySelector('#status'), stats=document.querySelector('#stats');
-const state={scene_bytes:0,ranges:[],errors:[],fallback_reasons:[],requested_variants:[],loaded_chunks:[]};window.campusMetrics=state;
+const state={scene_bytes:0,ranges:[],errors:[],fallback_reasons:[],requested_variants:[],loaded_chunks:[],detail_releases:[]};window.campusMetrics=state;
 const fail=e=>{state.fatal=true;state.errors.push(String(e));status.textContent=String(e);stats.textContent=JSON.stringify(state,null,2);};
 let canvas=document.querySelector('canvas');
 const data=new URL(query.get('data')||'../data/',location.href),url=new URL('manifest.json',data);
@@ -72,6 +72,7 @@ async function main(){
     },
     reader,manifest:m,now:()=>performance.now(),
     channel,
+    onRelease:id=>state.detail_releases.push([m.chunks[id].id,state.ranges.length]),
     onError:fail,onInstall:id=>{
       state.loaded_chunks.push(m.chunks[id].id);
       if(!state.first_detail_chunk && v.detail_in_view(id,camera))firstId=id;

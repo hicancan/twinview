@@ -107,7 +107,7 @@ const scheduleIdle=typeof globalThis.requestIdleCallback==='function' ?
   f=>globalThis.requestIdleCallback(f) : undefined;
 export function detailStream({viewer,reader,manifest,channel,onInstall,onError,now,engaged=()=>false,
     pending=inputPending,idle=scheduleIdle,cancelIdle=id=>globalThis.cancelIdleCallback?.(id),
-    residencyBudget,onEvict=()=>{}}) {
+    residencyBudget,onEvict=()=>{},onRelease=()=>{}}) {
   let dead=false, failed=false, ready=false, init=null, active=0, reserved=0;
   let wanted=[], visible=new Set(), downgrade=[], camera=null, cameraVersion=0, scheduled=false, held=false, idleId=null;
   // Versioned wasm exports opt in together. Old packaged hosts keep their
@@ -139,13 +139,15 @@ export function detailStream({viewer,reader,manifest,channel,onInstall,onError,n
     if(ready && value!==held){held=value;channel.hold?.(value);}
     return value;
   }
+  // Release marks the point at which this tile may legitimately use the wire again.
+  function releaseRequest(id){requested.delete(id);onRelease(id);}
   channel?.subscribe(t => {
     if (!waiting.delete(t.id)) return fail('Unexpected or repeated prepared detail');
     received.push({...t,kind:0,offset:0,begun:false});
   },fail,ids=>{
     for(const id of ids){
       if(!waiting.delete(id))return fail('Unexpected skipped detail');
-      requested.delete(id); releaseWire(id);
+      releaseRequest(id); releaseWire(id);
     }
     scheduled=false;plan();
   });
@@ -172,7 +174,7 @@ export function detailStream({viewer,reader,manifest,channel,onInstall,onError,n
           globalThis.performance?.mark?.('twinview:detail-obsolete',{
             detail:{ids,fromCameraVersion,toCameraVersion:cameraVersion},
           });
-          for (const id of ids) requested.delete(id);
+          for (const id of ids) releaseRequest(id);
           reserved-=size; scheduled=false; return;
         }
         const run={size,left:ids.length};
@@ -206,7 +208,7 @@ export function detailStream({viewer,reader,manifest,channel,onInstall,onError,n
   // One call is one allocation, write or commit. Recheck the deadline and
   // input before all three, including between a slow allocation and its write.
   function evict(id){
-    viewer.evict_detail(id);pool.evict(id);requested.delete(id);
+    viewer.evict_detail(id);pool.evict(id);releaseRequest(id);
     if(visible.has(id))suppressed.add(id);
     onEvict(id);
   }
@@ -228,7 +230,7 @@ export function detailStream({viewer,reader,manifest,channel,onInstall,onError,n
     }
     if(pool&&!visible.has(t.id)){
       if(t.begun)viewer.cancel_detail();
-      received.shift();requested.delete(t.id);releaseWire(t.id);channel.ack(t.id);plan();return 0;
+      received.shift();releaseRequest(t.id);releaseWire(t.id);channel.ack(t.id);plan();return 0;
     }
     if(!t.begun){
       if(pool){
@@ -237,7 +239,7 @@ export function detailStream({viewer,reader,manifest,channel,onInstall,onError,n
         if(next===null){
           // With this ranking, a coarse fallback is the best possible state.
           // Do not repeatedly fetch the same unaffordable tile.
-          pool.reject();suppressed.add(t.id);requested.delete(t.id);
+          pool.reject();suppressed.add(t.id);releaseRequest(t.id);
           received.shift();releaseWire(t.id);channel.ack(t.id);plan();return 0;
         }
         if(next.length){
