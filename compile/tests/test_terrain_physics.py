@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 from shapely import union_all
-from shapely.geometry import box, Point
+from shapely.geometry import box, Point, Polygon
 import pytest
 
 from twinview_compile.terrain import Terrain,Water
@@ -48,3 +48,28 @@ def test_region_uses_post_grade_facets_not_visual_lod_and_preserves_wet_holes():
     _,after,w2=terrain_support(t,area,[])
     assert [(p.wkb,z) for p,z in evidence]==[(p.wkb,z) for p,z in after]
     assert w.equals(w2)
+
+def test_raw_wet_envelope_preserves_inlets_islands_and_unrelated_sources():
+    t=plane(); near=box(0,0,10,10)
+    island=box(3.5,3.5,4.5,4.5)
+    lake=Polygon([(2.,2.),(8.,2.),(8.,8.),(7.,8.),(7.,8.6),
+                  (6.,8.6),(6.,8.),(2.,8.)], [island.exterior.coords])
+    raw_elsewhere=box(9.5,9.5,12.,12.)
+    other_claim=box(.1,.1,.5,.5)
+    unknown=box(.6,.6,1.,1.)
+    t.region=SimpleNamespace(water=SimpleNamespace(wet=other_claim,uncertain=unknown))
+    for tolerance in (.01,.8,2.):
+        # The visual/near copy can lose the inlet. Its treatment must not make
+        # the 5 cm buffered interior of the source inlet walkable.
+        simplified=Polygon(lake.exterior).simplify(tolerance).difference(island)
+        _,_,wet=terrain_support(t,near,[(Water(simplified,-3.),None)],
+                                authored_water=[lake,raw_elsewhere])
+        assert wet.covers(lake.buffer(-.05))
+        assert wet.covers(Point(6.5,8.45))
+        assert wet.covers(other_claim) and wet.covers(unknown)
+        assert not wet.covers(island.representative_point())
+        assert not wet.covers(Point(6.5,8.8)) and not wet.covers(Point(10.5,10.5))
+        assert wet.covers(Point(9.8,9.8))
+    # A flat-but-authored scene must honor the same physical exclusions.
+    _,_,wet=terrain_support(None, near, [], authored_flat=near, authored_water=(lake,))
+    assert wet.equals(lake)
