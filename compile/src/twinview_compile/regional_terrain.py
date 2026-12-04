@@ -259,6 +259,54 @@ def extend(terrain, field, *, footprint=None):
     return terrain.region
 
 
+def tie_regional_water(terrain, partition, *, protected=()):
+    """Tie confirmed dry shore to its authored level on the same terrain TIN.
+
+    Existing near terrain is already tied; don't touch it. Where differently
+    levelled wet sources meet, preserve the explicit unknown void; no collar
+    assigns its height. Operating on all influencing original facets as one
+    subset avoids rebuilding the entire regional scene for each local shore.
+    """
+    from .terrain import GradeTie,Terrain
+    from .regional_water import polygonal
+    bank_guard=union_all(protected)
+    near=union_all([w.polygon for w in terrain.waters])
+    jobs=[]
+    for z,by_level in sorted(partition.by_level.items()):
+        for p in get_parts(by_level.difference(near)):
+            if p.geom_type!='Polygon' or p.area<1.e-5: continue
+            width=min(25.,max(4.,p.area**.5*.28))
+            # The legacy natural shoreline has a 0.65 m flat dry lip, then a
+            # smooth finite collar. Do not flatten a street or assign either
+            # competing level in a disputed wet/wet boundary.
+            # Subtracting this level back out of a large GEOS union can
+            # leave effectively zero-width copies of its own edge; buffering
+            # those creates an invented competing bank. Union other actual
+            # source-level geometries explicitly, before applying any buffer.
+            occupied=union_all([other for level,other in partition.by_level.items()
+                                if level!=z]+[partition.uncertain,near,bank_guard])
+            core=polygonal(p.buffer(.65,quad_segs=2).difference(occupied))
+            # Distinct contours may touch across a thin dry slit. Neither
+            # water can own the other's lip, regardless of feature order.
+            other_lips=polygonal(occupied.buffer(.65,quad_segs=2).difference(occupied))
+            core=polygonal(core.difference(other_lips))
+            if not core.is_empty: jobs.append((z,width,core,occupied))
+    if not jobs: return
+    zone=union_all([core.buffer(width*1.1+3) for _,width,core,_ in jobs])
+    touched=set(map(int,terrain._index.query(zone,predicate='intersects')))
+    local=Terrain();local.active=True;local.origin_m=terrain.origin_m
+    local.domain=terrain.domain;local._outline=terrain.domain.boundary
+    local._replace([terrain.facets[i] for i in sorted(touched)])
+    # Reserve *all* positive flat lips before blending any neighbouring
+    # grade. Sorting by level is deterministic, never a hydraulic priority.
+    # Otherwise a later 25 m collar can raise a previously level shore.
+    for i,(z,width,core,occupied) in enumerate(jobs):
+        fixed=union_all([occupied]+[s for k,(_,_,s,_) in enumerate(jobs) if i!=k])
+        local.constrain(GradeTie(core,z,width),fixed)
+    terrain._replace([f for i,f in enumerate(terrain.facets) if i not in touched]+local.facets)
+    terrain.region.water=partition
+
+
 def _covered(parts):
     """Actual existing emitted triangle footprints, not a second approximation."""
     geometries=[]
