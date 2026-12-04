@@ -135,6 +135,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     entries = getattr(terrain, 'entry_transitions', {})
     # 1. build every building with a grammar
     built = {}
+    occupied = dict(masses)
     for bid, g in grammars.items():
         if bid not in masses:
             raise SystemExit(f'{bid} has no building_forms masses')
@@ -145,6 +146,10 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         if g.get('shell_profile') == 'mapped-footprint':
             footprint = footprints[bid]
             shells = mapped_shells(bid, footprint, shells, g.get('courtyard_override'))
+        occupied[bid] = list(grammar_mod.occupied_volumes(g,shells,form_ids[bid]))
+        if front:=g.get('terraced_atrium'):
+            from .atrium import occupied_front
+            occupied[bid].extend(occupied_front(front,form_ids[bid],entries[front['entry_transition']]))
         built[bid] = grammar_mod.build(g, records[bid]['properties'], shells, entrances, rooms, vocabulary,
                                        form_ids[bid], mass_labels.get(bid, {}) if label_parts else None,
                                        window_rooms=window_rooms, storey_resolver=storey_resolver, entry_transitions=entries)
@@ -459,6 +464,17 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         frame, leaf = material_ids[door_style['frame']], material_ids[door_style['leaf']]
         manifest['doors'] = {'format': doors.FORMAT, 'materials': {'frame': frame, 'leaf': leaf},
                              'apertures': apertures}
+    from .physical_support import append_support
+    # Author-identified physical domain only; the visual meshes and material
+    # stack above have no role in foot support even before close details load.
+    context_solids=[local(shape(f['geometry'])) for f in layers.get('context_buildings',())
+                    if float(f['properties'].get('min_height_m',0.) or 0.)<=0]
+    # Mapped survey envelopes explicitly retired by an entry are not solids.
+    occupied={bid:[v for v in body if v not in replaced.get(bid,())] for bid,body in occupied.items()}
+    manifest['ground_support']=append_support(eager,palette_count,terrain=terrain,area=area,
+        authored_flat=campus,water=water_surfaces,records=records,footprints=footprints,masses=occupied,
+        apertures=[a for a in apertures if a['id'] not in held_doors],entries=entries,bases=base_z,
+        bridges=exterior.structural_decks,context=context_solids)
     if terrain.active:
         manifest['vertical_datum'] = terrain.datum
         if region := getattr(terrain, 'region', None):

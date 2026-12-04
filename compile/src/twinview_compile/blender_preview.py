@@ -17,7 +17,7 @@ import bpy
 from mathutils import Vector
 import numpy as np
 
-from .pack import COARSE, load_pack, read_packed_section
+from .pack import COARSE, PHYSICAL_SUPPORT_ONLY, load_pack, read_packed_section
 from .camera_profile import excluded_material_ids, load as load_camera, target
 
 
@@ -101,6 +101,8 @@ def render(args):
             continue
         for row in data[3]:
             x, y, z, qx, qy, qz, qw, ref, building, _, flags, _ = row
+            if flags & PHYSICAL_SUPPORT_ONLY:
+                continue
             if targets is not None and building not in targets:
                 continue
             if si == 1 and flags & COARSE and building in detailed:

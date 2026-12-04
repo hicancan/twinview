@@ -72,12 +72,12 @@ def test_construction_overrides_are_explicit_and_no_untagged_extra_sidewalk():
 
 
 def test_compiler_emits_single_realized_road_instead_of_a_parallel_coat(tmp_path):
-    """Read packed triangles and check support and ownership at ordinary points."""
+    """Only one *visible* material owner; walking separately uses the source grade."""
     import json
     import numpy as np
     from shapely.geometry import Point, Polygon
     from twinview_compile.compiler import compile_scene
-    from twinview_compile.pack import load_pack, read_packed_section
+    from twinview_compile.pack import PHYSICAL_SUPPORT_ONLY, load_pack, read_packed_section
     root=tmp_path/'source'
     (root/'landscape').mkdir(parents=True)
     (root/'vocabulary').mkdir()
@@ -99,8 +99,9 @@ def test_compiler_emits_single_realized_road_instead_of_a_parallel_coat(tmp_path
     meshes,vs,ix,instances=read_packed_section(blob,m['eager'])
     mat_names=[x['id'] for x in m['materials']]
     pts=[(-2.2,1.3),(-2.3,7.2),(9.1,-2.2)]
-    support={key:[] for key in pts}
-    for tx,ty,tz,_,_,_,_,mesh,*_ in instances:
+    supports={True:{key:[] for key in pts},False:{key:[] for key in pts}}
+    for tx,ty,tz,_,_,_,_,mesh,_,_,flags,_ in instances:
+        support=supports[bool(flags & PHYSICAL_SUPPORT_ONLY)]
         off,nv,start,ni,scale,mat,_=meshes[mesh]
         verts=vs['p'][off:off+nv]*scale+[tx,ty,tz]
         for tri in ix[start:start+ni].reshape(-1,3):
@@ -112,7 +113,9 @@ def test_compiler_emits_single_realized_road_instead_of_a_parallel_coat(tmp_path
                 z=np.dot(np.linalg.solve(np.column_stack((xyz[:,:2],np.ones(3))),xyz[:,2]),[*xy,1.])
                 support[xy].append((mat_names[mat],z))
     roads=plan(layers['ways'])
-    for xy,rows in support.items():
+    for xy,rows in supports[True].items():
+        assert len(rows)==1 and rows[0][1]==0, (xy,rows)  # explicitly authored flat grade
+    for xy,rows in supports[False].items():
         assert len(rows)==1, rows
         mat,z=rows[0]
         assert mat==('road' if abs(xy[1])<5 else 'grass')

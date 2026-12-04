@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .pack import COARSE, load_pack, read_packed_section, resolve
+from .pack import COARSE, PHYSICAL_SUPPORT_ONLY, load_pack, read_packed_section, resolve
 
 
 def rotate(points, q):
@@ -46,6 +46,8 @@ def main():
     for section in sections:
         for inst in section[3]:
             x, y, z, qx, qy, qz, qw, mesh, building, room, flags, _ = inst
+            if flags & PHYSICAL_SUPPORT_ONLY:
+                continue
             if flags & COARSE and building in detailed:
                 continue
             points, material = mesh_points(*resolve(palette, count, section, mesh))
