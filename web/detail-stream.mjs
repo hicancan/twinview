@@ -217,7 +217,13 @@ export function detailStream({viewer,reader,manifest,channel,onInstall,onError,n
     // Unknown/offscreen tiles do not enter this list. Never mutate bindings
     // during a partial upload.
     if(downgrade.length&&!t?.begun){
-      const id=downgrade.shift();if(pool.has(id))evict(id);
+      const id=downgrade.shift();
+      if(pool.has(id)){
+        evict(id);
+        // Unlike a replacement eviction, this releases capacity without
+        // consuming it. Reconsider tiles rejected under the old capacity.
+        suppressed.clear();scheduled=false;plan();
+      }
       return 0;
     }
     if(pool&&!visible.has(t.id)){

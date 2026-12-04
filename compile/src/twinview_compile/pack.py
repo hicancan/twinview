@@ -100,7 +100,7 @@ def payload_bounds(section, palette, materials):
         extent = np.array((abs(c)*half[0] + abs(s)*half[1],
                            abs(s)*half[0] + abs(c)*half[1], half[2]))
         if foliage:
-            extent[:2] = np.maximum(extent[:2], np.hypot(half[0], half[1]))
+            extent[:2] = np.maximum(extent[:2], 1.125*np.hypot(half[0], half[1]))
         low, high = at - extent, at + extent
         # Include the instance's Z plane for presentation flattening and pad
         # outward for float32 transforms after serialization on the client.

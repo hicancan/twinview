@@ -62,11 +62,10 @@ impl CrownShape {
         let axis = (q * Vec3::X).truncate();
         let seed = pos.x.to_bits().wrapping_mul(0x8da6_b343)
             ^ pos.y.to_bits().rotate_left(13).wrapping_mul(0xd816_3841);
-        let radius = Vec3::new(
-            self.half.truncate().length(),
-            self.half.truncate().length(),
-            self.half.z,
-        );
+        // Cover the extreme card span + lean + offset in crown.wgsl,
+        // including rectangular authored canopies with unequal XY extents.
+        let reach = self.half.truncate().length() * 1.125;
+        let radius = Vec3::new(reach,reach,self.half.z);
         Some((
             Crown {
                 center_seed: center.extend((seed & 0xffff) as f32 / 65_535.).to_array(),
