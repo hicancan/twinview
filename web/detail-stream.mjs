@@ -78,7 +78,7 @@ export function geometryChannel(worker) {
 
 export function detailStream({viewer,reader,manifest,channel,onInstall,onError,now}) {
   let dead=false, failed=false, ready=false, init=null, active=0, reserved=0;
-  let wanted=[], visible=new Set(), camera=null, scheduled=false;
+  let wanted=[], visible=new Set(), camera=null, cameraVersion=0, scheduled=false;
   const requested=new Set(), waiting=new Set(), received=[];
   function fail(error) {
     if (dead || failed) return;
@@ -102,11 +102,15 @@ export function detailStream({viewer,reader,manifest,channel,onInstall,onError,n
       while(hi-lo+1<MAX_RUN && open.has(hi+1) && size+manifest.chunks[hi+1].length<=limit) size+=manifest.chunks[++hi].length;
       const ids=[];for(let i=lo;i<=hi;i++){open.delete(i);requested.add(i);ids.push(i);}
       active++;reserved+=size;
+      const fromCameraVersion=cameraVersion;
       reader.wireRun(ids.map(id=>manifest.chunks[id])).then(bytes=>{
         if(dead || failed)return;
         if (!ids.some(id=>visible.has(id))) {
           // Camera moved while the wire request was in flight. Release the
           // reservation; a future visit may request this run again.
+          globalThis.performance?.mark?.('twinview:detail-obsolete',{
+            detail:{ids,fromCameraVersion,toCameraVersion:cameraVersion},
+          });
           for (const id of ids) requested.delete(id);
           reserved-=size; scheduled=false; return;
         }
@@ -118,7 +122,7 @@ export function detailStream({viewer,reader,manifest,channel,onInstall,onError,n
   }
   function request(cam){
     if(dead || failed)return;
-    if(camera!==cam){camera=cam;wanted=[...viewer.needed(cam)];visible=new Set(wanted);scheduled=false;}
+    if(camera!==cam){camera=cam;cameraVersion++;wanted=[...viewer.needed(cam)];visible=new Set(wanted);scheduled=false;}
     if(!wanted.length)return;
     init ??= reader.wireRun([manifest.palette]).then(async bytes=>{
       if (dead || failed) return;

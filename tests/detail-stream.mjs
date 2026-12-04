@@ -49,10 +49,14 @@ test('camera changes discard stale HTTP results but commit every packet already 
   const stream=detailStream({viewer:{needed:()=>latest,begin_detail:id=>installed.push(['begin',id]),finish_detail:()=>installed.push(['finish'])},
     reader:{wireRun:async([s])=>{if(s===palette)return new Uint8Array(4);requests++;return new Promise(r=>resolveWire=()=>r(new Uint8Array(7)));}},
     manifest:{palette,chunks:[chunk]},channel,onInstall:id=>installed.push(id),onError:e=>assert.fail(e),now:()=>0});
+  const marks=()=>performance.getEntriesByName('twinview:detail-obsolete');
+  const before=marks().length;
   latest=[0];stream.request('a');await flush();assert.equal(requests,1);
   latest=[];stream.request('b');resolveWire();await flush();assert.equal(runs,0);
   latest=[0];stream.request('c');await flush();assert.equal(requests,2);resolveWire();await flush();
-  assert.equal(runs,1);latest=[];stream.request('d');
+  assert.equal(runs,1);
+  assert.deepEqual(marks().slice(before).map(m=>m.detail),[{ids:[0],fromCameraVersion:1,toCameraVersion:2}]);
+  latest=[];stream.request('d');
   item({id:0,header:'{}',fields:Array.from({length:5},()=>new Uint8Array()),strides:[48,4,48,44,36]});
-  stream.drain();assert.deepEqual(installed,[['begin',0],['finish'],0]);assert.deepEqual(acks,[0]);stream.dispose();
+  stream.drain();assert.deepEqual(installed,[['begin',0],['finish'],0]);assert.deepEqual(acks,[0]);assert.equal(marks().length,before+1);stream.dispose();
 });
