@@ -234,6 +234,49 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "generate plain/decorated packs with the physical support fixture"]
+    fn physical_eager_fixture_matches_native_and_worker_without_using_paint() {
+        use glam::DVec2;
+        fn load(root: &std::path::Path, kind: &str) -> (String, Scene) {
+            let dir = root.join(kind);
+            let raw = std::fs::read_to_string(dir.join("manifest.json")).unwrap();
+            let mut pack = std::fs::File::open(dir.join("twin.pack")).unwrap();
+            let manifest: Manifest = serde_json::from_str(&raw).unwrap();
+            let eager = manifest.eager.read(&mut pack).unwrap();
+            let scene = Scene::from_manifest(manifest,&eager).unwrap();
+            (raw,scene)
+        }
+        let root = std::path::PathBuf::from(std::env::var_os("PHYSICAL_SUPPORT_FIXTURE_DIR").unwrap());
+        let (_, plain) = load(&root, "plain");
+        let (raw, painted) = load(&root, "decorated");
+        let scope = [0.,0.,12.,4.];
+        let proof = plain.physical_walk_surface(scope).unwrap();
+        assert!(plain.gpu_geometry(None).i.is_empty());
+        assert!(!painted.gpu_geometry(None).i.is_empty());
+        for scene in [&plain, &painted] {
+            let dry = scene.physical_walk_surface(scope).unwrap();
+            assert_eq!(dry.prepared_fields(), proof.prepared_fields());
+            assert_eq!(dry.height([2.075,2.5]),Some(0.)); // Painted strip is not a rise.
+            assert_eq!(dry.height([4.5,1.5]),None);       // A visual cover cannot bridge the real hole.
+            let flat = dry.walk_trace(DVec2::new(1.9,2.5),DVec2::new(2.3,2.5),0.,0.78,0.18).unwrap();
+            assert!(flat.step.is_none());
+            let step = dry.walk_trace(DVec2::new(7.9,2.5),DVec2::new(8.1,2.5),0.,0.78,0.18).unwrap().step.unwrap();
+            assert_eq!(step.rise,0.125);
+        }
+        let Transfer { header, fields } = painted.prepare_eager().unwrap();
+        let mut receiver = Receiver::new(serde_json::from_str(&raw).unwrap(),header).unwrap();
+        for (kind, array) in fields.iter().enumerate() {
+            let chunk_size = SLICE / STRIDES[kind] * STRIDES[kind];
+            for (i, part) in array.chunks(chunk_size).enumerate() {
+                receiver.write(kind, i * chunk_size, part).unwrap();
+            }
+        }
+        let (worker,_assets) = receiver.finish().unwrap();
+        assert_eq!(worker.physical_walk_surface(scope).unwrap().prepared_fields(),
+                   proof.prepared_fields());
+    }
+
+    #[test]
     #[ignore = "requires an authored twin.pack via TWIN_PACK_DIR"]
     fn actual_eager_packet_matches_native_mesh_roofs_lights_terrain_and_routes() {
         let (raw, original) = load_actual().expect("TWIN_PACK_DIR is required");
