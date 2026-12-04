@@ -184,6 +184,8 @@ export function bindCameraInput(canvas, recognizer, {read,apply,interrupt,end,cl
     },
   };
   return {api,reset,
+    /** A hand is on the map. Walking keeps streaming: the ground ahead must arrive while the stick is held. */
+    engaged() { return captured.size>0 && !walkActive?.(); },
     tick(time) {
       if (gamepadIndex!==null) {
         let pad;

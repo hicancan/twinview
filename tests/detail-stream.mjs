@@ -60,3 +60,16 @@ test('camera changes discard stale HTTP results but commit every packet already 
   item({id:0,header:'{}',fields:Array.from({length:5},()=>new Uint8Array()),strides:[48,4,48,44,36]});
   stream.drain();assert.deepEqual(installed,[['begin',0],['finish'],0]);assert.deepEqual(acks,[0]);assert.equal(marks().length,before+1);stream.dispose();
 });
+test('a held gesture defers uploads and the acks behind them until the hand lets go',async()=>{
+  let held=true,item;const calls=[],palette={offset:0,length:4};
+  const channel={dispose(){},subscribe(i){item=i;},palette:async()=>{},ack:id=>calls.push(['ack',id]),run(){calls.push('run');}};
+  const stream=detailStream({viewer:{needed:()=>[0],begin_detail:()=>calls.push('begin'),write_detail:()=>calls.push('write'),
+    finish_detail:()=>calls.push('finish')},reader:{wireRun:async ([s])=>new Uint8Array(s.length)},
+    manifest:{palette,chunks:[{length:5,offset:4}]},channel,onInstall:()=>{},onError:e=>{throw Error(e);},now:()=>0,engaged:()=>held});
+  stream.request('cam');await flush();
+  item({id:0,header:'{}',fields:[new Uint8Array(48),...Array.from({length:4},()=>new Uint8Array(0))],strides:[48,4,48,44,36]});
+  for(let i=0;i<5;i++)stream.drain();
+  assert.deepEqual(calls,['run']);
+  held=false;stream.drain();
+  assert.deepEqual(calls,['run','begin','write','finish',['ack',0]]);
+});

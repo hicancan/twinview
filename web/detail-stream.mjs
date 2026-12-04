@@ -76,7 +76,11 @@ export function geometryChannel(worker) {
   };
 }
 
-export function detailStream({viewer,reader,manifest,channel,onInstall,onError,now}) {
+// A held gesture owns the main thread. Uploads wait, and with them the acks the
+// Worker needs before baking further, so under a shared CPU budget nothing
+// competes with input; streaming resumes when the hand lets go.
+const inputPending = () => globalThis.navigator?.scheduling?.isInputPending?.() ?? false;
+export function detailStream({viewer,reader,manifest,channel,onInstall,onError,now,engaged=()=>false}) {
   let dead=false, failed=false, ready=false, init=null, active=0, reserved=0;
   let wanted=[], visible=new Set(), camera=null, cameraVersion=0, scheduled=false;
   const requested=new Set(), waiting=new Set(), received=[];
@@ -132,9 +136,9 @@ export function detailStream({viewer,reader,manifest,channel,onInstall,onError,n
     plan();
   }
   function upload(){
-    if(dead || failed)return;
+    if(dead || failed || engaged())return;
     const start=now();let work=0;
-    while(received.length && work<4*1024*1024 && now()-start<4){
+    while(received.length && work<4*1024*1024 && now()-start<4 && !inputPending()){
       const t=received[0];
       // Once baked the producer has advanced its roof/metadata caches. Always
       // commit these packets in order, even if the camera has just moved.

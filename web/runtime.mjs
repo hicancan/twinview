@@ -144,7 +144,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       try { callback(lastStats); } catch(e) { env.report(e); }
     }
   }
-  const detail = detailStream({viewer,reader,manifest,channel,now:env.now,
+  const detail = detailStream({viewer,reader,manifest,channel,now:env.now,engaged:()=>input?.engaged?.() ?? false,
     onError:e=>{error=e;},onInstall:id=>{
       loaded.push(id);
       if(firstDetail===null && presentedId===null && drawnJSON && viewer.detail_in_view(id,drawnJSON)) presentedId=id;
