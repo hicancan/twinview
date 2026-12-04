@@ -97,13 +97,23 @@ pub struct Manifest {
     pub origin_easting_northing: Option<[f64; 2]>,
     pub origin_lonlat: Option<[f64; 2]>,
     pub doors: Option<crate::doors::DoorRegistry>,
+    pub ground_support: Option<GroundSupport>,
 }
+
+#[derive(Deserialize)]
+pub struct GroundSupport {
+    pub format: String,
+}
+
 impl Manifest {
     pub fn pack_size(&self) -> Result<u64> {
         ensure!(
             self.format == "njupt-twin/2" && self.pack == "twin.pack" && self.materials.len() <= 64,
             "unsupported scene manifest, expected njupt-twin/2"
         );
+        if let Some(support) = &self.ground_support {
+            ensure!(support.format == "heightfield-walk/1", "unsupported physical ground support format");
+        }
         if let Some(doors) = &self.doors {
             doors.validate(&self.buildings, &self.rooms, self.materials.len())?;
         }
@@ -278,7 +288,9 @@ struct Instance {
     room: u16,
     coarse: bool,
     context: bool,
+    support_only: bool,
 }
+const PHYSICAL_SUPPORT_ONLY: u16 = 1 << 2;
 struct Section {
     meshes: Vec<Mesh>,
     instances: Vec<Instance>,
@@ -361,14 +373,18 @@ impl Section {
                 pos.is_finite() && q.length_squared() > 0.0001,
                 "invalid instance transform"
             );
+            let flags = us(b, i + 26);
+            let support_only = flags & PHYSICAL_SUPPORT_ONLY != 0;
+            ensure!(!support_only || flags == PHYSICAL_SUPPORT_ONLY, "invalid physical support instance flags");
             instances.push(Instance {
                 pos,
                 q: q.normalize(),
                 mesh: us(b, i + 20) as usize,
                 building: us(b, i + 22),
                 room: us(b, i + 24),
-                coarse: us(b, i + 26) & 1 != 0,
-                context: us(b, i + 26) & 2 != 0,
+                coarse: flags & 1 != 0,
+                context: flags & 2 != 0,
+                support_only,
             });
         }
         Ok(Self { meshes, instances })
@@ -586,7 +602,7 @@ impl GroundLookup {
         for inst in eager
             .instances
             .iter()
-            .filter(|i| i.building == NO_ID && !i.context)
+            .filter(|i| i.building == NO_ID && !i.context && !i.support_only)
         {
             let Some(mesh) = inst
                 .mesh
@@ -754,7 +770,7 @@ impl Scene {
         let palette_count = s.manifest.palette.count;
         s.terrain = Terrain::from_triangles(
             s.eager.instances.iter()
-                .filter(|inst| inst.building == NO_ID && !inst.coarse && !inst.context)
+                .filter(|inst| inst.building == NO_ID && !inst.coarse && !inst.context && !inst.support_only)
                 .flat_map(|inst| {
                     let mesh = &s.eager.meshes[inst.mesh - palette_count];
                     mesh.idx.chunks_exact(3).map(move |ids| {
@@ -773,6 +789,7 @@ impl Scene {
             s.meshes.len() <= 65_536 - p && !s.meshes.iter().any(|m| m.palette),
             "unexpected palette mesh in local section"
         );
+        let mut support_meshes = HashSet::new();
         for i in &s.instances {
             ensure!(
                 i.mesh < p + s.meshes.len() && (!eager || i.mesh >= p),
@@ -790,7 +807,26 @@ impl Scene {
                 !i.context || (i.building == NO_ID && i.room == NO_ID),
                 "noncanonical context must not carry an entity id"
             );
+            if i.support_only {
+                ensure!(eager && self.manifest.ground_support.is_some()
+                    && i.mesh >= p && i.building == NO_ID && i.room == NO_ID
+                    && i.q == Quat::IDENTITY, "invalid physical ground support instance");
+                ensure!(support_meshes.insert(i.mesh), "repeated physical ground support mesh");
+                let mesh = &s.meshes[i.mesh - p];
+                ensure!(!mesh.idx.is_empty(), "empty physical ground support mesh");
+                for tri in mesh.idx.chunks_exact(3) {
+                    let [a,b,c] = [tri[0],tri[1],tri[2]].map(|j| {
+                        (i.pos + Vec3::from_array(mesh.verts[j as usize].position)).as_dvec3()
+                    });
+                    ensure!(a.is_finite() && b.is_finite() && c.is_finite()
+                        && (b-a).cross(c-a).z > 1e-8, "invalid physical ground support face");
+                }
+            }
         }
+        ensure!(!eager || self.manifest.ground_support.is_none() || !support_meshes.is_empty(),
+                "missing authoritative physical ground support");
+        ensure!(!s.instances.iter().any(|i| !i.support_only && support_meshes.contains(&i.mesh)),
+                "physical ground support mesh is also drawn");
         Ok(())
     }
     pub fn has_palette(&self) -> bool {
@@ -895,7 +931,7 @@ impl Scene {
     }
     pub fn reflection_plane(&self) -> Option<WaterPlane> {
         let mut groups = BTreeMap::<i32, (f32, Vec3, Vec3)>::new();
-        for inst in &self.eager.instances {
+        for inst in self.eager.instances.iter().filter(|i| !i.support_only) {
             let m = &self.eager.meshes[inst.mesh - self.manifest.palette.count];
             let Some(v) = m.verts.first() else { continue };
             if self.manifest.materials[v.material as usize].pattern.kind != "water" {
@@ -986,6 +1022,9 @@ impl Scene {
     pub fn section_appearance_changed(&self, id: Option<usize>, old: &RoomAppearance) -> bool {
         let s = id.map_or(&self.eager, |i| &self.sections[&i]);
         s.instances.iter().any(|inst| {
+            if inst.support_only {
+                return false;
+            }
             if id.is_none() && inst.coarse && self.hidden.contains(&inst.building) {
                 return false;
             }
@@ -995,6 +1034,15 @@ impl Scene {
         })
     }
     fn route_mesh<'a>(&'a self, section: &'a Section, instance: &Instance, eager: bool) -> Option<&'a Mesh> {
+        // When physical ground is declared, neither eager visual surfaces nor
+        // streamed material meshes describe route or walking support.
+        if self.manifest.ground_support.is_some() {
+            return (eager && instance.support_only)
+                .then(|| section.meshes.get(instance.mesh.checked_sub(self.manifest.palette.count)?))
+                .flatten();
+        }
+        // Legacy packs can still draw their route overlays. WalkWorld rejects
+        // these packs and never treats this old visible geometry as collision.
         if instance.building != NO_ID || instance.room != NO_ID || instance.coarse || instance.context {
             return None;
         }
@@ -1012,6 +1060,9 @@ impl Scene {
     }
 
     pub(crate) fn overlay_walk_tiles(&self, b: [f64; 4]) -> Vec<usize> {
+        if self.manifest.ground_support.is_some() {
+            return Vec::new();
+        }
         self.sections.iter().filter_map(|(&id, section)| {
             let p = self.manifest.chunks[id].bounds.map(f64::from);
             let intersects = p[0] <= b[2] && p[2] >= b[0] && p[1] <= b[3] && p[3] >= b[1];
@@ -1020,19 +1071,28 @@ impl Scene {
         }).collect()
     }
 
-    /// Route-only support faces, including loaded bridge decks without
-    /// changing the eager camera terrain, height datum or pack contract.
+    /// Authoritative walking is independent of the visible geometry and LOD.
+    pub(crate) fn physical_walk_surface(&self, b: [f64; 4]) -> Result<Terrain> {
+        ensure!(self.manifest.ground_support.is_some(),
+                "walking requires an authoritative heightfield-walk/1 ground pack");
+        Ok(self.overlay_walk_surface(b, &[]))
+    }
+
+    /// New route lines use the physical surface. Old packs can only drape a
+    /// visual route, retaining their previous appearance without walking.
     pub(crate) fn overlay_walk_surface(&self, b: [f64; 4], tiles: &[usize]) -> Terrain {
+        let physical = self.manifest.ground_support.is_some();
+        let tiles = if physical { &[] } else { tiles };
         let prepared_eager = self.eager_support.iter().flat_map(|v| &v.dry)
             .filter(|t| (0..2).all(|axis| t.positions.iter().any(|p| f64::from(p[axis]) >= b[axis])
                 && t.positions.iter().any(|p| f64::from(p[axis]) <= b[axis+2])))
             .map(|t| (t.positions,t.group));
-        Terrain::from_walk_source(prepared_eager.chain(std::iter::once((&self.eager, true))
+        let source = prepared_eager.chain(std::iter::once((&self.eager, true))
             .chain(tiles.iter().filter_map(|i| self.sections.get(i).map(|s| (s, false))))
             .flat_map(|(section, eager)| section.instances.iter().enumerate().filter_map(move |(id, i)| {
                 // Only faces of the same eager instance can sew a backed
                 // submillimetre split in one continuous compiled tread.
-                let support_group = if eager { 1 + id as u32 } else { 0 };
+                let support_group = if physical { 1 } else if eager { 1 + id as u32 } else { 0 };
                 self.route_mesh(section, i, eager).map(|mesh| (i,mesh,support_group))
             }))
             .flat_map(|(i,mesh,support_group)| mesh.idx.chunks_exact(3).filter_map(move |t| {
@@ -1049,7 +1109,12 @@ impl Scene {
             })).chain(tiles.iter().filter_map(|id| self.prepared_support.get(id)).flatten().copied()
                 .filter(|t| (0..2).all(|axis| t.iter().any(|p| p[axis] as f64 >= b[axis])
                            && t.iter().any(|p| p[axis] as f64 <= b[axis+2])))
-                .map(|t| (t,0)))))
+                .map(|t| (t,0))));
+        if physical {
+            Terrain::from_physical_walk_source(source)
+        } else {
+            Terrain::from_walk_source(source)
+        }
     }
 
     pub(crate) fn overlay_origin(&self) -> Result<[f64; 2]> {
@@ -1150,6 +1215,9 @@ impl Scene {
     fn append(&self, s: &Section, eager: bool, crowns: bool, opened: Option<u16>, immutable: bool, g: &mut Geometry) {
         let p = self.manifest.palette.count;
         for inst in &s.instances {
+            if inst.support_only {
+                continue;
+            }
             if !immutable && (opened == Some(inst.building) || self.appearance.hides(inst)
                 || (eager && inst.coarse && self.hidden.contains(&inst.building)))
             {
@@ -1421,6 +1489,7 @@ mod visibility_tests {
             room,
             coarse,
             context: false,
+            support_only: false,
         }
     }
 
@@ -1503,6 +1572,65 @@ mod visibility_tests {
             prepared_support: BTreeMap::new(),
             eager_support: None,
         }
+    }
+
+    #[test]
+    fn physical_ground_is_invisible_and_ignores_visual_gaps_overprints_and_streaming() {
+        let mut scene = scene(false);
+        let scope = [-9., -9., 9., 9.];
+        assert!(scene.physical_walk_surface(scope).is_err());
+        let drawn = scene.bake_section(None);
+        scene.manifest.ground_support = Some(GroundSupport { format: "heightfield-walk/1".into() });
+        assert!(scene.validate(&scene.eager, true).is_err());
+        let id = scene.eager.meshes.len();
+        scene.eager.meshes.push(mesh(0., 2));
+        scene.eager.instances.push(Instance {
+            support_only: true,
+            ..instance(0., -2., id, NO_ID, NO_ID, false)
+        });
+        scene.validate(&scene.eager, true).unwrap();
+        assert!(scene.validate(&scene.eager, false).is_err());
+        let drawn_with_support = scene.bake_section(None);
+        assert_eq!(drawn.i, drawn_with_support.i);
+        assert_eq!(bytemuck::cast_slice::<_, u8>(&drawn.v),
+                   bytemuck::cast_slice::<_, u8>(&drawn_with_support.v));
+        let physical = scene.physical_walk_surface(scope).unwrap();
+        assert_eq!(physical.height([0., 0.]), Some(-2.));
+        assert_eq!(physical.triangles_in(scope).count(), 1);
+        // Slide one visible piece away (gap), overlap a second (false step),
+        // and change colours. None of these can change the physical triangles.
+        scene.eager.instances[0].pos = Vec3::new(0.03, 0., 0.15);
+        scene.eager.meshes[0].verts.iter_mut().for_each(|v| v.material = 2);
+        scene.eager.instances.push(instance(0., 0.18, 0, NO_ID, NO_ID, false));
+        scene.prepared_support.insert(0, vec![[[-4.,-4.,1.],[4.,-4.,1.],[0.,4.,1.]]]);
+        scene.sections.get_mut(&0).unwrap().instances.push(instance(0., 0.5, 0, NO_ID, NO_ID, false));
+        let after = scene.overlay_walk_surface(scope, &[0]);
+        assert_eq!(after.triangles_in(scope).collect::<Vec<_>>(),
+                   physical.triangles_in(scope).collect::<Vec<_>>());
+        assert!(scene.overlay_walk_tiles(scope).is_empty());
+
+        scene.eager.instances.push(instance(0., 0., id, NO_ID, NO_ID, false));
+        assert!(scene.validate(&scene.eager, true).is_err()); // Cannot reuse a support mesh for graphics.
+    }
+
+    #[test]
+    fn browser_eager_packet_preserves_only_authoritative_walking_faces() {
+        let mut scene = scene(false);
+        scene.sections.clear();
+        scene.hidden.clear();
+        scene.manifest.ground_support = Some(GroundSupport { format: "heightfield-walk/1".into() });
+        let id = scene.eager.meshes.len();
+        scene.eager.meshes.push(mesh(-2., 2));
+        scene.eager.instances.push(Instance {
+            support_only: true,
+            ..instance(0., 0., id, NO_ID, NO_ID, false)
+        });
+        scene.validate(&scene.eager, true).unwrap();
+        let transfer = scene.prepare_eager().unwrap();
+        assert_eq!(transfer.fields[10].len(), std::mem::size_of::<DryFace>());
+        let wire: DryFace = bytemuck::pod_read_unaligned(&transfer.fields[10]);
+        assert_eq!(wire.positions, [[-4.,-4.,-2.], [4.,-4.,-2.], [0.,4.,-2.]]);
+        assert_eq!(wire.group, 1);
     }
 
     #[test]

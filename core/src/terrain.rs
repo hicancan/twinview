@@ -92,6 +92,7 @@ struct Node {
 pub struct Terrain {
     triangles: Vec<Triangle>,
     nodes: Vec<Node>,
+    physical_support: bool,
 }
 
 impl Terrain {
@@ -132,7 +133,12 @@ impl Terrain {
         if !triangles.is_empty() {
             build(&mut nodes, &mut triangles, 0);
         }
-        Self { triangles, nodes }
+        Self { triangles, nodes, physical_support: false }
+    }
+
+    /// No overlap/sliver rescue is used on welded, explicitly authored ground.
+    pub(crate) fn from_physical_walk_source(source: impl IntoIterator<Item = ([[f32; 3]; 3], u32)>) -> Self {
+        Self { physical_support: true, ..Self::from_walk_source(source) }
     }
 
     /// Actual eager faces whose horizontal bounds overlap the given local metre rectangle.

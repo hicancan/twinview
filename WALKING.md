@@ -48,6 +48,13 @@ lens stays above the packed surface. This models terrain, not airborne
 collision against volumetric roofs or foliage. Map gestures and the older
 opt-in walking inputs retain their existing behavior with the setting off.
 
+Pack-based walking requires a `heightfield-walk/1` ground declaration.
+Outdoor support is fixed when the eager pack loads: changing a paving colour,
+loading a painted road detail, or evicting a visible tile does not change
+where a walker can stand. Actual steps, ramps and other authored level
+changes remain physical. Older packs can still render, but do not initialize
+walking from their visible surfaces.
+
 The publication fields used by walking are:
 
 - `entities.json`: the normal public array. Exact `id` values are not rewritten.

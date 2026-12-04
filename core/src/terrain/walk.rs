@@ -223,7 +223,8 @@ impl Terrain {
             [None, None] => None,
             [Some((edge, _, _, _)), None] => Some(edge),
             [Some((down, before, _, _)), Some((up, _, after, _))]
-                if before.group == after.group
+                if !self.physical_support
+                    && before.group == after.group
                     && down.rise < 0.
                     && up.rise > 0.
                     && down.rise.abs() <= PACK_SEAM_DEPTH_M
@@ -236,7 +237,8 @@ impl Terrain {
                 None
             }
             [Some((up, before, raised, s0)), Some((down, _, after, s1))]
-                if up.rise > 0.
+                if !self.physical_support
+                    && up.rise > 0.
                     && down.rise < 0.
                     && up.rise <= PACK_SLIVER_RISE_M
                     && down.rise.abs() <= PACK_SLIVER_RISE_M
@@ -428,6 +430,25 @@ mod tests {
             .walk_trace(b, b + DVec2::X * 0.01, 0.08, 0.78, 0.18)
             .unwrap();
         assert!(t.step.is_none() && (t.end_z - 0.08).abs() < 1e-6);
+    }
+
+    #[test]
+    fn explicit_physical_support_never_rescues_fake_seams_or_overprints() {
+        let a = DVec2::new(-0.005, 0.3);
+        let b = DVec2::new(0.005, 0.3);
+        let welded = Terrain::from_physical_walk_source(
+            faces([-4., 0.], 0., 1).chain(faces([0., 4.], 0., 1)));
+        assert!(welded.walk_trace(a, b, 0., 0.78, 0.18).unwrap().step.is_none());
+        let authored_curb = Terrain::from_physical_walk_source(
+            faces([-4., 0.], 0., 1).chain(faces([0., 4.], 0.145, 1)));
+        let curb = authored_curb.walk_trace(a, b, 0., 0.78, 0.18).unwrap().step.unwrap();
+        assert!((curb.rise - 0.145).abs() < 1e-6);
+        let gap = Terrain::from_physical_walk_source(
+            faces([-4., 0.], 0., 1).chain(faces([0.0005, 4.], 0., 1)));
+        assert!(gap.walk_trace(a, b, 0., 0.78, 0.18).is_none());
+        let false_apex = Terrain::from_physical_walk_source(
+            faces([-4., 4.], 0., 1).chain(faces([0., 0.00006], 0.052, 1)));
+        assert!(false_apex.walk_trace(a, b, 0., 0.78, 0.18).is_none());
     }
 
     #[test]

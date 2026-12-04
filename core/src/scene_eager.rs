@@ -81,14 +81,14 @@ impl Scene {
         let world = Packet::from_geometry(&geometry, roofs, &[]);
         let lamps = Packet::from_geometry(&night.mesh, Vec::new(), &[]);
         let terrain = self.terrain.prepared_fields();
-        // This is the original eager instance order, including support-group
-        // identity for submillimetre seams. Water is not a dry support layer.
+        // New packs transfer only their distinct physical support; old packs
+        // still need the legacy faces to paint route lines, not for walking.
         let dry: Vec<_> = self.eager.instances.iter().enumerate().filter_map(|(id,i)| {
             self.route_mesh(&self.eager,i,true).map(|mesh| (id,i,mesh))
         }).flat_map(|(id,i,m)| m.idx.chunks_exact(3).filter_map(move |t| {
             let [a,b,c] = [t[0],t[1],t[2]].map(|n| i.q * Vec3::from_array(m.verts[n as usize].position) + i.pos);
             ((b-a).cross(c-a).z.abs() >= 1e-8).then(|| DryFace {
-                positions: [a.to_array(),b.to_array(),c.to_array()], group: 1+id as u32,
+                positions: [a.to_array(),b.to_array(),c.to_array()], group: if i.support_only { 1 } else { 1+id as u32 },
             })
         })).collect();
         let dry = bytemuck::cast_slice(&dry).to_vec();
@@ -132,6 +132,8 @@ impl Receiver {
                 && header.world.roofs.iter().all(|(id,_)| (*id as usize) < manifest.buildings.len()),
             "eager packet does not match manifest"
         );
+        ensure!(manifest.ground_support.is_none() || lengths[10] != 0,
+                "prepared eager packet is missing authoritative ground support");
         let mut seen = vec![false; manifest.chunks.len()];
         for &id in &header.terrain_priority {
             ensure!(id < seen.len() && !seen[id], "invalid eager priority");
@@ -167,6 +169,13 @@ impl Receiver {
     pub(crate) fn finish(self) -> Result<(Scene, Assets)> {
         ensure!(!self.failed && self.received == self.lengths, "incomplete eager upload");
         let Self { header,manifest,world,lamps,terrain,field,dry,.. } = self;
+        if manifest.ground_support.is_some() {
+            for face in &dry {
+                let [a,b,c] = face.positions.map(|v| Vec3::from_array(v).as_dvec3());
+                ensure!(face.group == 1 && a.is_finite() && b.is_finite() && c.is_finite()
+                    && (b-a).cross(c-a).z > 1e-8, "invalid prepared physical ground support face");
+            }
+        }
         let [width,height] = header.lamp_size;
         let coarse_roofs: BTreeMap<_,_> = world.header.roofs.into_iter().collect();
         let scene = Scene {

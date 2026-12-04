@@ -179,6 +179,8 @@ mod wire {
             support: Vec<[[f32; 3]; 3]>,
         ) -> Result<()> {
             let c = self.manifest.chunks.get(id).context("unknown detail")?;
+            ensure!(self.manifest.ground_support.is_none() || support.is_empty(),
+                    "visual detail cannot supply authoritative ground support");
             ensure!(!self.sections.contains_key(&id), "tile already installed");
             self.hidden.extend(c.buildings.iter().copied());
             self.sections.insert(

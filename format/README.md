@@ -116,7 +116,7 @@ Instance (32 bytes; repeated instances times)
   i16 qx, qy, qz, qw   signed-normalized quaternion, XYZW
   u16 mesh         global mesh number within this section's view
   u16 building, room   manifest indices, 0xffff means absent
-  u16 flags        bit 0 coarse shell; bit 1 context building
+  u16 flags        bit 0 coarse shell; bit 1 context building; bit 2 physical ground only
   u32 reserved
 ```
 
@@ -130,6 +130,21 @@ A multi-material component references separate meshes with one common
 transform. Context shells/glazing have no canonical building/room ID and share
 a ground-reference instance Z. Roads, bridges, landscape props and vegetation
 do not set the context bit.
+
+### Authoritative walking ground
+
+A pack with ground collision declares
+`"ground_support":{"format":"heightfield-walk/1"}` in the manifest. Instance
+flag 0x0004 marks a physical-only mesh in the eager section: it must have an
+identity rotation, no building or room, no other flags, and a unique mesh
+owned by that section. Its upward faces use the compiler's shared local
+metre lattice. These meshes do not draw, cast shadows, participate in picking,
+or depend on any visible material. They contain the welded heightfield and
+explicit physical level changes; drawn paving, joints, paint and streamed
+details are never admitted as walking support. The declaration is invalid
+with no valid eager support. Packs without the declaration remain viewable,
+but cannot initialize pack-based walking. Pair packs containing bit 2 with a
+support-aware renderer; older renderers don't recognize the hidden flag.
 
 ## Renderer boundary
 
