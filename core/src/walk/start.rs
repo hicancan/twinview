@@ -96,6 +96,7 @@ impl WalkController {
                 )
             });
         self.camera_with_support(world, model, pose, viewport, foot, None)
+            .map(|(camera, _)| camera)
     }
 
     /// Complete the explicit camera movement once. No contact or route is
