@@ -1,0 +1,68 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from report import key_values, summarize, temporal
+from route import authored_route, freeze
+
+
+class AxisTests(unittest.TestCase):
+    def test_temporal_distinguishes_one_way_detail_from_reversal(self):
+        def rgb(value):
+            return np.full((3, 4, 3), value, dtype=np.uint8)
+        self.assertEqual(temporal([rgb(0), rgb(30), rgb(70)])["mean_reversal_score"], 0)
+        flicker = temporal([rgb(0), rgb(70), rgb(0)])
+        self.assertAlmostEqual(flicker["mean_reversal_score"], 70/255, places=6)
+        self.assertEqual(flicker["max_changed_pixel_fraction"], 1)
+        self.assertEqual(temporal([rgb(0), rgb(2), rgb(0)])["mean_reversal_score"], 0)
+        with self.assertRaises(ValueError):
+            temporal([rgb(0), rgb(5)])
+
+    def test_summary_keeps_real_samples_and_omits_unsampled_vram(self):
+        sample = {"frames": [{"phase": "walk", "frame_ms": n, "geometry_bytes": n*3} for n in (11, 33, 22)]}
+        stats = summarize(sample)
+        self.assertEqual(stats["p50_frame_ms"], 22)
+        self.assertEqual(stats["p99_frame_ms"], 33)
+        self.assertEqual(stats["peak_geometry_bytes"], 99)
+        self.assertIsNone(stats["peak_render_target_bytes"])
+
+    def test_route_is_connected_and_snaps_gate_to_an_authored_segment(self):
+        gate = [118.92627, 32.10846]
+        south = [118.92620, 32.10829]
+        junction = [118.92620, 32.11077]
+        axis = [118.926405, 32.11121]
+        door = [118.92677, 32.11352]
+        def f(feature_id, coords, kind='Point', **extra):
+            return {"type": "Feature", "properties": {"id": feature_id, **extra},
+                    "geometry": {"type": kind, "coordinates": coords}}
+        layers = {
+            "places": [f("仙林/南门", gate)],
+            "entrances": [f("仙林/图书馆/entrance/02", door)],
+            "ways": [f("route", [south, junction, axis, door], "LineString",
+                       name="鼎新大道")],
+        }
+        layers["ways"][0]["properties"]["kind"] = "pedestrian"
+        r = authored_route(layers)
+        self.assertLess(r["anchors"]["gate"]["snap_m"], 12)
+        self.assertEqual(r["points"][r["axis_index"]], tuple(axis))
+        self.assertEqual(r["points"][-1], tuple(door))
+        self.assertEqual(r["segment_way_ids"], ["route"] * 3)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"map"/"layers").mkdir(parents=True)
+            for k, features in layers.items():
+                (root/"map"/"layers"/f"{k}.geojson").write_text(json.dumps({"features": features}))
+            self.assertEqual(freeze(root, "sha")["map_revision"], "sha")
+            self.assertEqual(set(freeze(root, "sha")["source_sha256"]), set(layers))
+
+    def test_labels_cannot_escape_output(self):
+        for value in ("../path=x", "..=x", "a\\b=x", "x"):
+            with self.assertRaises(ValueError):
+                key_values([value])
+
+
+if __name__ == "__main__":
+    unittest.main()

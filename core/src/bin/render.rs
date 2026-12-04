@@ -1,5 +1,8 @@
 //! Usage: render --data build/twin --camera c.json --time ISO --out image.png
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+#[path = "render/axis.rs"]
+mod axis;
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 mod native {
     use anyhow::{ensure, Context, Result};
     use twinview::{
@@ -27,7 +30,7 @@ mod native {
             .find(|a| a[0] == k)
             .map(|a| a[1].clone())
     }
-    fn visible(
+    pub(super) fn visible(
         s: &mut Scene,
         cam: &Camera,
         file: &mut File,
@@ -48,7 +51,7 @@ mod native {
         }
         Ok(changed)
     }
-    fn tex(r: &Renderer, w: u32, h: u32) -> wgpu::Texture {
+    pub(super) fn tex(r: &Renderer, w: u32, h: u32) -> wgpu::Texture {
         r.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("output"),
             size: wgpu::Extent3d {
@@ -64,7 +67,7 @@ mod native {
             view_formats: &[],
         })
     }
-    fn save(r: &Renderer, t: &wgpu::Texture, w: u32, h: u32, path: &str) -> Result<()> {
+    pub(super) fn save(r: &Renderer, t: &wgpu::Texture, w: u32, h: u32, path: &str) -> Result<()> {
         let row = (w * 4).div_ceil(256) * 256;
         let buf = r.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
@@ -129,25 +132,52 @@ mod native {
             _ => anyhow::bail!("grade must be normal or dark"),
         };
         let bench = std::env::args().any(|a| a == "--bench");
-        let cam = if let Some(p) = value("--camera") {
+        let axis = value("--axis");
+        let dimension = |arg, default| -> Result<u32> {
+            value(arg).map_or(Ok(default), |s| {
+                s.parse().with_context(|| format!("invalid {arg}"))
+            })
+        };
+        let plan = if let Some(ref path) = axis {
+            ensure!(!bench && value("--camera").is_none() && !std::env::args().any(|a| a == "--view"),
+                "--axis is exclusive with --bench, --camera and --view");
+            Some(super::axis::Plan::read(Path::new(path), &scene, dimension("--width", 960)?,
+                dimension("--height", 540)?, dimension("--axis-hz", 12)?)?)
+        } else { None };
+        let cam = if let Some(ref plan) = plan {
+            plan.first().clone()
+        } else if let Some(p) = value("--camera") {
             ensure!(
                 !bench,
                 "--bench uses the fixed orbit; use --width/--height for resolution"
             );
             serde_json::from_slice(&fs::read(p)?)?
         } else {
-            let dimension = |arg, default| -> Result<u32> {
-                value(arg).map_or(Ok(default), |s| {
-                    s.parse().with_context(|| format!("invalid {arg}"))
-                })
-            };
             orbit(0., dimension("--width", 960)?, dimension("--height", 540)?)
         };
         cam.check()?;
+        let axis_pass = value("--axis-pass").unwrap_or_else(|| "timing".into());
+        if let Some(ref plan) = plan {
+            let output = value("--out").context("--axis requires --out directory")?;
+            plan.write(Path::new(&output))?;
+            if axis_pass == "plan" { return Ok(()); }
+        }
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::util::backend_bits_from_env().unwrap_or(wgpu::Backends::PRIMARY),
             ..Default::default()
         });
+        if let Some(plan) = plan {
+            let output = value("--out").context("--axis requires --out directory")?;
+            let replay = super::axis::Replay {
+                instance: &instance, eager_wire_bytes: scene.manifest.eager.length, scene, file,
+                manifest: &json, first_start: start, sun, iso: &time, grade,
+            };
+            return match axis_pass.as_str() {
+                "timing" => replay.timing(&plan, Path::new(&output)),
+                "visuals" => replay.visuals(&plan, Path::new(&output)),
+                _ => anyhow::bail!("--axis-pass must be plan, timing, or visuals"),
+            };
+        }
         if std::env::args().any(|a| a == "--view") {
             return view(instance, scene, file, bytes, sun, cam, grade);
         }
