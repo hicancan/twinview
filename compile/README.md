@@ -23,5 +23,21 @@ The optional `terraced_atrium.entrance_detail` block in a site grammar can
 bevel the front edges of existing treads and separate the existing entrance
 glass into framed leaves. It does not establish new openings or levels.
 Optional forecourt `edging` selects named mapped verges and widths, only
-within the actually compiled paving. It goes in detail chunks, not the
-eager walking mesh. With neither option present, the output is unchanged.
+within the actually compiled paving. Without a physical paving partition the accent goes in detail chunks. A site
+that supplies `ground.paving_partition` instead assigns it to a material
+region of the single dry support, with no invented vertical step.
+
+## Physical paving
+
+A scene can compose site-authored plaza bounds, a mapped promenade perimeter
+and chained forecourt rails with `paving.build_paving`. The policy names the
+field/inlay materials, ordered zone roles, polygon reserve layers, and material
+classes for a standalone carriageway audit. In an assembled scene pass the
+authoritative road layout's `carriageway`, then clip walkway ownership against
+the result's `footprint`. Pass the result as `exact_paving` to `ground.tiles`
+and the actual emitted road footprint as `road_footprint`. Dry field, inlay
+and narrow trim share the terrain elevation and partition the same geometry;
+ordinary simplified base-map faces are cut after generalization to prevent
+double coverage. Paint strokes are a separate non-support layer. All geometry
+is in the caller's local projected metres; no per-site coordinates live here.
+

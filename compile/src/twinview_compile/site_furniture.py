@@ -111,9 +111,12 @@ def cycles(profile, entry, layers, local, ground_rules, plaza):
             foot = translate(rotate(rect(-.89,-.262,.89,.262),yaw,origin=(0,0),use_radians=True),p.x,p.y)
             if allowed.covers(foot) and gen.random() < row['occupancy']:
                 kind = 'parked-cycle' if gen.random() < row['accent_fraction'] else 'parked-cycle-muted'
-                objects.append(Placement(kind,{},p.x,p.y,.151,yaw))
+                # The authored plaza and its inlays now meet physical grade.
+                height = 0. if 'paving_partition' in ground_rules else .151
+                objects.append(Placement(kind,{},p.x,p.y,height,yaw))
     lines = union_all(stripe)
-    return ([] if lines.is_empty else [('paint-grey',lines,.158)]),objects
+    paint = .006 if 'paving_partition' in ground_rules else .158
+    return ([] if lines.is_empty else [('paint-grey',lines,paint)]),objects
 
 
 def parking_layout(profile, layers, local, ground_rules):
