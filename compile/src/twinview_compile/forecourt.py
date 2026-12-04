@@ -64,7 +64,7 @@ def paved_rail_shoulders(layers, local, rails, rules):
             yield local(shape(f['geometry'])).buffer(rule['width_m'] / 2, cap_style=2, join_style=2)
 
 
-def layout(layers, local, entries, ground_rules=None, *, detail_faces=None):
+def layout(layers, local, entries, ground_rules=None, *, detail_faces=None, paved_zones=None):
     pieces, beds = [], []
     for entry in sorted(entries,key=lambda e:e['id']):
         a,b = [rail(selected(layers['ways'],keys,local)) for keys in entry['rails']]
@@ -100,10 +100,12 @@ def layout(layers, local, entries, ground_rules=None, *, detail_faces=None):
                     obj=local(shape(feat['geometry']))
                     if obj.intersects(plaza):
                         erase.append(obj)
+        raw_zone = plaza
         if erase:
             plaza=plaza.difference(union_all(erase))
         pieces.append(('paving-grey',plaza,.135))
-        if detail_faces is not None and entry.get('edging'):
+        physical = bool(ground_rules and ground_rules.get('paving_partition'))
+        if (paved_zones is not None or detail_faces is not None and not physical) and entry.get('edging'):
             # Rails describe path centre lines, not the outside of each pavement.
             # Use exactly the buffered width already drawn by the ground recipe.
             support = plaza
@@ -112,9 +114,16 @@ def layout(layers, local, entries, ground_rules=None, *, detail_faces=None):
                     layers, local, entry['rails'], ground_rules))))
                 if erase:
                     support = support.difference(union_all(erase))
-            for edging in entry['edging']:
+            for i, edging in enumerate(entry['edging']):
                 verges = selected(layers['greens'], edging['greens'], local)
-                detail_faces.extend(edge_faces(support, verges, edging))
+                faces = list(edge_faces(support, verges, edging))
+                if paved_zones is not None:
+                    from .paving import Zone
+                    paved_zones.append(Zone(f"{entry['id']}:edge:{i}", 'verge_trim',
+                        union_all([g for _,g,_ in faces]), Polygon(), edging['material']))
+                elif detail_faces is not None:
+                    detail_faces.extend(faces)
+        joints = []
         pitch,width=entry['paving_pitch_m'],entry['seam_m']
         # Paver courses run perpendicular to the measured centreline.
         A,B=LineString(a),LineString(list(reversed(b)))
@@ -122,9 +131,15 @@ def layout(layers, local, entries, ground_rules=None, *, detail_faces=None):
         for i in range(1,int(length/pitch)+1):
             t=i*pitch/length
             u,v=A.interpolate(t,normalized=True),B.interpolate(t,normalized=True)
-            line=LineString([u,v]).buffer(width/2,cap_style=2).intersection(plaza)
+            strip=LineString([u,v]).buffer(width/2,cap_style=2)
+            if paved_zones is not None:
+                joints.append(strip)
+            line=strip.intersection(plaza)
             if not line.is_empty:
                 pieces.append(('granite-grey',line,.15))
+        if paved_zones is not None:
+            from .paving import Zone
+            paved_zones.append(Zone(entry['id'], 'forecourt', raw_zone, union_all(joints)))
         for spec in entry['planting']:
             for key,bed in zip(spec['greens'],selected(layers['greens'],spec['greens'],local)):
                 bed=bed.difference(extended)
