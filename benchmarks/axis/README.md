@@ -113,3 +113,27 @@ memory; a separate capture without a memory file is reported as missing, not zer
 Test the metric and reference handling with
 `python -m unittest discover -s benchmarks/axis -v` and
 `cargo test --locked --bin render`.
+
+## Regional aerial acceptance (separate from the 500 m route waypoint)
+
+`xianlin-overview.json` registers both summit bodies against the pinned
+Copernicus GLO-30 regional grid. The source extents are DEM peak components,
+not map placename markers; the fixture records how they were selected. With
+the compiled regional pack, fit an oblique overview above 500 m and independently
+check the entire sampled footprints, campus extent, terrain-only line of sight
+to the packed peaks, and actual packed altitude at each DEM reference point:
+
+```sh
+render --data "$DATA" --overview benchmarks/axis/xianlin-overview.json \
+  --width 1280 --height 720 --out "$OUT/regional" --time 2026-06-21T10:00:00+08:00
+python benchmarks/axis/overview_receipt.py --data "$DATA" \
+  --fixture benchmarks/axis/xianlin-overview.json --run "$OUT/regional" \
+  --renderer-revision FULL_RENDERER_SHA
+```
+
+Use `--overview-pass plan` to audit placement/heights without a GPU. The
+rendered output includes the native readback PNG and a separate labelled copy
+of the same bytes (the raw PNG is not annotated). On a second pack, reuse
+the first `overview-camera.json` with `--overview-pose` to enforce a
+same-camera comparison. An in-frame mapped body can still fail altitude
+agreement and is **not** accepted as a preserved mountain on those grounds.

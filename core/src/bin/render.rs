@@ -3,6 +3,9 @@
 #[path = "render/axis.rs"]
 mod axis;
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+#[path = "render/overview.rs"]
+mod overview;
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 mod native {
     use anyhow::{ensure, Context, Result};
     use twinview::{
@@ -144,7 +147,17 @@ mod native {
             Some(super::axis::Plan::read(Path::new(path), &scene, dimension("--width", 960)?,
                 dimension("--height", 540)?, dimension("--axis-hz", 12)?)?)
         } else { None };
-        let cam = if let Some(ref plan) = plan {
+        let overview = if let Some(path) = value("--overview") {
+            ensure!(plan.is_none() && !bench && value("--camera").is_none()
+                && !std::env::args().any(|a|a=="--view"),
+                "--overview is exclusive with --axis, --camera, --bench and --view");
+            Some(super::overview::Overview::read(Path::new(&path), &scene, &json,
+                dimension("--width",960)?, dimension("--height",540)?,
+                value("--overview-pose").as_deref().map(Path::new))?)
+        } else {None};
+        let cam = if let Some(ref o) = overview {
+            o.pose.clone()
+        } else if let Some(ref plan) = plan {
             plan.first().clone()
         } else if let Some(p) = value("--camera") {
             ensure!(
@@ -162,10 +175,19 @@ mod native {
             plan.write(Path::new(&output))?;
             if axis_pass == "plan" { return Ok(()); }
         }
+        if let Some(ref o) = overview {
+            let out=value("--out").context("--overview needs --out directory")?;
+            o.write(Path::new(&out))?;
+            if value("--overview-pass").as_deref()==Some("plan") {return Ok(());}
+        }
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::util::backend_bits_from_env().unwrap_or(wgpu::Backends::PRIMARY),
             ..Default::default()
         });
+        if let Some(o) = overview {
+            let out=value("--out").context("--overview needs --out directory")?;
+            return o.capture(&instance,scene,file,sun,grade,Path::new(&out));
+        }
         if let Some(plan) = plan {
             let output = value("--out").context("--axis requires --out directory")?;
             let replay = super::axis::Replay {
