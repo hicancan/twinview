@@ -219,8 +219,8 @@ def _surface(domain,facets,wet,blocked,overrides):
 
 
 def append_support(eager,palette_count,*,terrain,area,authored_flat,water,records,footprints,masses,
-                   apertures,entries,bases,bridges,context=()):
-    domain,facets,wet=terrain_support(terrain,area,water,authored_flat=authored_flat)
+                   apertures,entries,bases,bridges,context=(),authored_water=()):
+    domain,facets,wet=terrain_support(terrain,area,water,authored_flat=authored_flat,authored_water=authored_water)
     blocked=occupied_footprints(records,footprints,masses,apertures,context)
     refs=[('entry',entry.support_profile(bases[entry.owner])) for entry in entries.values()]
     refs.extend(('bridge',v) for v in bridges)

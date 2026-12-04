@@ -474,7 +474,8 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     manifest['ground_support']=append_support(eager,palette_count,terrain=terrain,area=area,
         authored_flat=campus,water=water_surfaces,records=records,footprints=footprints,masses=occupied,
         apertures=[a for a in apertures if a['id'] not in held_doors],entries=entries,bases=base_z,
-        bridges=exterior.structural_decks,context=context_solids)
+        bridges=exterior.structural_decks,context=context_solids,
+        authored_water=(local(shape(f['geometry'])) for f in layers.get('waters',())))
     if terrain.active:
         manifest['vertical_datum'] = terrain.datum
         if region := getattr(terrain, 'region', None):
