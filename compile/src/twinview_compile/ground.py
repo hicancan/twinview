@@ -166,7 +166,7 @@ def _shore_mesh(part, lake, cell, bottom, top):
                 distance += edge.length
 
 
-def tiles(pieces, bounds, relief=(), linework=(), *, terrain=None, water=(), exact_paving=None, road_footprint=None):
+def tiles(pieces, bounds, relief=(), linework=(), *, terrain=None, water=(), exact_paving=None, road_footprint=None, physical_patches_out=None, physical_cover_out=None):
     """{(i, j): {material: Part}}, each tile's pattern coordinates measured from its own corner."""
     minx, miny, maxx, maxy = bounds
     out = {}
@@ -234,13 +234,21 @@ def tiles(pieces, bounds, relief=(), linework=(), *, terrain=None, water=(), exa
                 # Even a small remaining island is a physical support. The old
                 # display-detail threshold must not punch a new hole beside a kerb.
                 faces = _polygons(geom) if exact or cut else polygons(geom,threshold(material,z))
+                # Coloured paving and the zero-lift dry terrain are one
+                # physical sheet. Water, raised retaining caps and paint
+                # remain independent, not editable collision exceptions.
+                ordinary = exact or (material == 'grass' and z == 0. and (material,z) not in linework)
+                target = (physical_patches_out.setdefault((i,j),{}) if ordinary and physical_patches_out is not None
+                          else patch_parts)
                 for piece in faces:
+                    if ordinary and physical_cover_out is not None:
+                        physical_cover_out.setdefault((i,j),[]).append(piece)
                     if terrain is not None and material != 'water':
-                        if material not in patch_parts:
-                            patch_parts[material] = DrapedPart(material, terrain)
-                        terrain.drape(patch_parts[material],piece,z)
+                        if material not in target:
+                            target[material] = DrapedPart(material, terrain)
+                        terrain.drape(target[material],piece,z)
                     else:
-                        flat(patch_parts.setdefault(material,Part(material)),piece,z)
+                        flat(target.setdefault(material,Part(material)),piece,z)
             for lake,bottom,top,spec in retaining:
                 if lake.boundary.intersects(cell):
                     wall = patch_parts.setdefault(spec['wall_material'], Part(spec['wall_material']))

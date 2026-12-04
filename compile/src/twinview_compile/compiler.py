@@ -256,12 +256,26 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     ground = surfaces(layers, local, rules, area, terrain=terrain, separate_owners=True)
     ground += list(courtyard_surfaces(courtyards, rules)) + landscape_parts
     linework = {(material,z) for material,_,z in landscape_parts if material != 'asphalt'}
+    physical, covers = {}, {}
     soup = tiles(ground, area.bounds, relief=() if terrain.active else lake_relief(layers, local, rules),
                  linework=linework, terrain=terrain if terrain.active else None, water=water_surfaces,
-                 exact_paving=paving, road_footprint=roads.footprint)
-    append_road_tiles(soup,roads.tiled(terrain, TILE_M))
+                 exact_paving=paving, road_footprint=roads.footprint, physical_patches_out=physical,physical_cover_out=covers)
+    append_road_tiles(physical,roads.tiled(terrain,TILE_M))
+    fabric = roads.footprint
+    if water_surfaces:
+        from shapely import union_all
+        fabric = fabric.difference(union_all([w.polygon for w,_ in water_surfaces]))
+    from .road_profiles import _RoadNormals
+    normals = _RoadNormals(roads,terrain) if roads.bands else None
+    def ground_normal(x,y):
+        from shapely.geometry import Point
+        if normals is not None and roads.footprint.covers(Point(x,y)):
+            return normals.normal(x,y)
+        return terrain.normal(x,y) if terrain.active else (0.,0.,1.)
+    def ground_height(x,y):
+        return (terrain.ground(x,y) if terrain.active else 0.)+roads.surface_offset(x,y)
     from .ground_seams import ground_meshes
-    for center, mesh in ground_meshes(soup, TILE_M, material_ids):
+    for center, mesh in ground_meshes(soup, TILE_M, material_ids, fabric=(physical,fabric,covers,ground_height,ground_normal)):
         eager.instances.append(Instance(palette_count + len(eager.meshes), *center))
         eager.meshes.append(mesh)
     facade_cuts = defaultdict(list)
