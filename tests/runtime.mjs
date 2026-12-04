@@ -13,15 +13,14 @@ function engine() {
     palette:{offset:32,length:32},chunks:[{offset:64,length:32},{offset:96,length:32}]};
   const ready=new Set();
   let blocked;
-  const reader={read:async s=>{calls.push(['read',s.offset]);return new Uint8Array(32);},
-    wireRun:async run=>{calls.push(['run',run.map(s=>s.offset)]);await new Promise(resolve=>{blocked=resolve;});return new Uint8Array(64);}};
-  let staged;
-  function beginWorker(){
-    const worker={terminate(){},postMessage(msg){
-      if(msg.kind==='run') for(const id of msg.ids) queueMicrotask(()=>worker.onmessage?.({data:{id,header:'{}',
-        fields:Array.from({length:5},()=>new Uint8Array(0)),strides:[48,4,48,44,36]}}));}};
-    return worker;
-  }
+  const reader={wireRun:async run=>{
+    if(run.length===1 && run[0]===m.palette) {calls.push(['read',32]);return new Uint8Array(32);}
+    calls.push(['run',run.map(s=>s.offset)]);await new Promise(resolve=>{blocked=resolve;});return new Uint8Array(64);}};
+  let staged, item;
+  const channel={subscribe(fn){item=fn;},palette:async()=>{},dispose(){},ack(){},run(ids){
+    for(const id of ids)queueMicrotask(()=>item({id,header:'{}',
+      fields:Array.from({length:5},()=>new Uint8Array(0)),strides:[48,4,48,44,36]}));
+  }};
   const viewer={
     map_camera:(view,w,h,pw,ph)=>JSON.stringify(sceneCamera(JSON.parse(view),m.origin_easting_northing,w,h,pw,ph)),
     frame:(p,iso)=>calls.push(['draw',JSON.parse(p),iso]),
@@ -34,7 +33,7 @@ function engine() {
     pick_entity:(_,x,y)=>JSON.stringify(x<.5?{building:'仙林/教3',room:'仙林/教3-601'}:{building:'仙林/教3',room:null}),
     free:()=>calls.push(['free']),
   };
-  const runtime=createRuntime({canvas:{width:0,height:0},viewer,manifest:m,reader,beginWorker,
+  const runtime=createRuntime({canvas:{width:0,height:0},viewer,manifest:m,reader,channel,
     transport:{requests:1,bytes:40,mode:'range'},backend:'WebGPU',adapter:'Gpu',variant:'webgpu-only',
     env:{epoch:80,now:()=>t,hidden:()=>false,size:()=>({cssW:900,cssH:600,pxW:1350,pxH:900}),
       raf:fn=>{handlers.set(++frame,fn);return frame;},cancel:id=>handlers.delete(id),
@@ -50,8 +49,10 @@ function engine() {
 }
 test('public data bridge coalesces frame-frequency cameras and one Worker range for two adjacent chunks',async()=>{
   const {runtime,api,calls,tick,handlers,unblock,assertAborted}=engine();
-  runtime.initial();runtime.start(18);
-  assert.deepEqual(calls.map(c=>c[0]),['draw']);
+  runtime.initial();
+  assert.deepEqual(calls.map(c=>c[0]),['draw'],'no palette before the presentation boundary');
+  runtime.start(18);
+  assert.deepEqual(calls.map(c=>c[0]),['draw','read'],'start opens only the needed palette after the fence');
   let info;
   const off=api.onFrame(stats=>{info=stats;});
   assert.equal(info.firstFrameMs,18);
@@ -60,7 +61,7 @@ test('public data bridge coalesces frame-frequency cameras and one Worker range 
   api.setCamera(a);
   assert.deepEqual(api.getCamera(),a);
   assert.equal(handlers.size,1);
-  assert.equal(calls.length,1,'setCamera must not rerender or fetch');
+  assert.equal(calls.length,2,'setCamera must not rerender or fetch');
   assert.ok(Math.abs(api.project([...a.center,0]).x-450)<1e-6);
   await tick();
   assert.deepEqual(calls.filter(c=>c[0]==='read'||c[0]==='run'),[['read',32],['run',[64,96]]]);

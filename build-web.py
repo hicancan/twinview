@@ -85,11 +85,11 @@ def build(variant):
         for path in paths.values():
             path.unlink()
     return {"wasm_candidates": candidates, "selected": selected}
-library = ["twinview.js", "runtime.mjs", "visibility.mjs", "pack.mjs", "map.mjs", "camera.mjs", "camera-controller.mjs", "camera-input.mjs"]
+library = ["twinview.js", "loader.mjs", "runtime.mjs", "visibility.mjs", "pack.mjs", "map.mjs", "camera.mjs", "camera-controller.mjs", "camera-input.mjs"]
 demo = ["index.html", "campus.css", "boot.mjs", "app.js", "controls.mjs", "time.mjs"]
 metadata = ["package.json", "twinview.d.ts", "input.d.ts"]
 later = ["interface.mjs"]
-benchmark = ["benchmark.mjs", "loader.mjs"]
+benchmark = ["benchmark.mjs"]
 entry = library + ([] if args.library_only else demo)
 workers = ["detail-stream.mjs","bake-thread.mjs","bake-dual.worker.mjs","bake-webgpu-only.worker.mjs"]
 assets = entry + workers + metadata + ([] if args.library_only else later + benchmark)
@@ -99,7 +99,7 @@ for name in assets:
 variants = ["webgpu-only","dual"] if args.variant == "auto" else [args.variant]
 built = {v:build(v) for v in variants}
 (dst/"pkg/mode.js").write_text(f"export default '{args.variant}';\n", encoding="utf8")
-common = entry + ["detail-stream.mjs", "pkg/mode.js"]
+common = entry + ["detail-stream.mjs", "bake-thread.mjs", "pkg/mode.js"]
 files = {name:summary(dst/name) for name in assets + ["pkg/mode.js"] + [
     f"pkg/{v}/{f}" for v in variants for f in ("twinview.js","twinview_bg.wasm")]}
 
@@ -108,7 +108,10 @@ def total(names):
     return {k:sum(files[n][k] for n in names) for k in ("bytes","gzip")}
 
 def front(used):
-    return [f for f in files if f in common or any(f.startswith(f"pkg/{v}/") for v in used)]
+    # Unique content paths in a cold, cache-coalesced artifact graph. On a
+    # device-refusal fallback the original geometry Worker stays alive.
+    return [f for f in files if f in common or f == f"bake-{used[0]}.worker.mjs"
+            or any(f.startswith(f"pkg/{v}/") for v in used)]
 
 report = {"mode":args.variant, "variants":built, "files":files,
           "first_route":total(front(variants[:1])), "entire_site":total(files),
@@ -116,7 +119,7 @@ report = {"mode":args.variant, "variants":built, "files":files,
           "gzip_method":"individual files, level 9, no headers or cache"}
 if not args.library_only:
     bench_common = ["index.html", "campus.css", "boot.mjs", "benchmark.mjs", "loader.mjs", "pack.mjs", "detail-stream.mjs", "pkg/mode.js"]
-    bench_primary = [f for f in files if f.startswith(f"pkg/{variants[0]}/")]
+    bench_primary = ["bake-thread.mjs",f"bake-{variants[0]}.worker.mjs", *[f for f in files if f.startswith(f"pkg/{variants[0]}/")]]
     report["benchmark_first_route"] = total([*bench_common,*bench_primary])
 if args.scene_root:
     m, input_summary = bundle(args.scene_root.resolve(),args.scene_data.resolve(),dst/"data")

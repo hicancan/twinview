@@ -1,6 +1,6 @@
 // A 206 with the exact Content-Range is required. A 200 is never consumed.
 import mode from './pkg/mode.js';
-import {detailStream,openBakeWorker} from './detail-stream.mjs';
+import {detailStream} from './detail-stream.mjs';
 import {openRenderer} from './loader.mjs';
 import {packReader} from './pack.mjs';
 const query=new URLSearchParams(location.search), status=document.querySelector('#status'), stats=document.querySelector('#stats');
@@ -18,18 +18,18 @@ async function main(){
     const reader=packReader(new URL(m.pack,url),m,{requireRange:true,onBody:({bytes,requested})=>{
       state.scene_bytes+=bytes; state.ranges.push(requested);
     }});
-    return {raw,m,reader,eager:await reader.read(m.eager)};
+    return {raw,m,reader,eagerWire:await reader.wireRun([m.eager])};
   })();
   // Handle an early scene rejection even while the runtime is compiling.
   scene.catch(()=>{});
   function fit(){const d=Math.min(devicePixelRatio,1.5);canvas.width=(bench||proof)?960:Math.max(1,Math.round(innerWidth*d));canvas.height=(bench||proof)?540:Math.max(1,Math.round(innerHeight*d));}fit();
-  const {viewer:v,orbit:orbit_camera,variant,compiledModule}=await openRenderer({
+  const {viewer:v,orbit:orbit_camera,variant,channel,workerResources}=await openRenderer({
     mode,force:query.get('backend'),hasGpu:!!(isSecureContext && navigator.gpu),
     load:variant=>{state.requested_variants.push(variant);return import('./pkg/'+variant+'/twinview.js');},
     scene,canvas,replace:old=>{canvas=old.cloneNode(false);old.replaceWith(canvas);fit();return canvas;},
     note:message=>state.fallback_reasons.push(message),
   });
-  const {raw,eager,m,reader}=await scene;state.variant=variant;
+  const {m,reader}=await scene;state.variant=variant;
   state.backend=v.adapter();state.width=canvas.width;state.height=canvas.height;
   const target=[-40,-545,8],fixedRad=Math.hypot(160,105),fixedEl=Math.atan2(105,160);let elev=fixedEl,az=0,radius=fixedRad;
   const time=query.get('time')||'2026-06-21T10:00:00+08:00';if(query.has('lights'))v.lights(Uint32Array.from(JSON.parse(query.get('lights'))));
@@ -51,8 +51,11 @@ async function main(){
   state.first_frame_decoded_eager_bytes=m.eager.raw_length;
   const firstResources=[...performance.getEntriesByType('navigation'),...performance.getEntriesByType('resource')];
   state.first_frame_resources=firstResources.map(r=>({url:new URL(r.name).pathname,body:r.encodedBodySize,transfer:r.transferSize}));
-  state.first_frame_resource_body_bytes=firstResources.reduce((n,r)=>n+r.encodedBodySize,0);
-  state.first_frame_transfer_bytes=firstResources.reduce((n,r)=>n+r.transferSize,0);
+  state.first_frame_worker_resources=workerResources;
+  const all=[...state.first_frame_resources,...workerResources];
+  // Both realm timelines are reported. Encoded size may include cached bodies.
+  state.first_frame_resource_body_bytes=all.reduce((n,r)=>n+r.body,0);
+  state.first_frame_transfer_bytes=all.reduce((n,r)=>n+r.transfer,0);
   status.textContent=state.backend;state.ready=true;stats.textContent=JSON.stringify(state,null,2);
   state.priority=Array.from(v.priority(),i=>m.chunks[i].id);
   // External visual regression can hold the same camera, water time and scene at
@@ -68,7 +71,7 @@ async function main(){
       begin_detail:(...a)=>v.begin_detail(...a),write_detail:(...a)=>v.write_detail(...a),finish_detail:()=>v.finish_detail(),
     },
     reader,manifest:m,now:()=>performance.now(),
-    beginWorker:palette=>openBakeWorker(variant,compiledModule(),raw,eager,palette),
+    channel,
     onError:fail,onInstall:id=>{
       state.loaded_chunks.push(m.chunks[id].id);
       if(!state.first_detail_chunk && v.detail_in_view(id,camera))firstId=id;

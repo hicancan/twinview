@@ -24,7 +24,7 @@ function encoded(value, label) {
   return JSON.stringify(value);
 }
 export function createRuntime({canvas,viewer,manifest,reader,transport,variant,backend,adapter,
-  camera: initialCamera,cameraLimits,bindInput,beginWorker,env}) {
+  camera: initialCamera,cameraLimits,bindInput,channel,env}) {
   const origin = [...manifest.origin_easting_northing];
   const labelDepth = labelVisibility(viewer,origin);
   const buildings = Object.freeze([...manifest.buildings]), rooms = Object.freeze([...manifest.rooms]);
@@ -144,7 +144,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       try { callback(lastStats); } catch(e) { env.report(e); }
     }
   }
-  const detail = detailStream({viewer,reader,manifest,beginWorker,now:env.now,
+  const detail = detailStream({viewer,reader,manifest,channel,now:env.now,
     onError:e=>{error=e;},onInstall:id=>{
       loaded.push(id);
       if(firstDetail===null && presentedId===null && drawnJSON && viewer.detail_in_view(id,drawnJSON)) presentedId=id;
@@ -427,6 +427,12 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
   };
   return {api,
     initial() { draw(env.now(),true); },
-    start(firstFrameMs) { first=firstFrameMs; notify(env.now()); requestId=env.raf(draw); },
+    start(firstFrameMs) {
+      // attach() already fenced and presented the eager frame. Fetch a needed
+      // palette now, before app callbacks or a second full draw delay the wire.
+      first=firstFrameMs;
+      if (drawnJSON) detail.request(drawnJSON);
+      notify(env.now()); requestId=env.raf(draw);
+    },
     dispose};
 }

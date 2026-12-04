@@ -1,18 +1,13 @@
 import mode from './pkg/mode.js';
 import {packReader} from './pack.mjs';
-import {openBakeWorker} from './detail-stream.mjs';
+import {openRenderer} from './loader.mjs';
 import {createRuntime} from './runtime.mjs';
 import {bindCameraInput} from './camera-input.mjs';
 
 const raf = () => new Promise(resolve => requestAnimationFrame(resolve));
 const inUse = new WeakSet();
-const requestModule = async name => {
-  const wasm = await (name === 'dual'
-    ? import('./pkg/dual/twinview.js')
-    : import('./pkg/webgpu-only/twinview.js'));
-  await wasm.default();
-  return wasm;
-};
+const requestModule = name => name === 'dual'
+  ? import('./pkg/dual/twinview.js') : import('./pkg/webgpu-only/twinview.js');
 function sizeFor(canvas) {
   const rect = canvas.getBoundingClientRect();
   const cssW = Math.max(1,rect.width), cssH = Math.max(1,rect.height);
@@ -43,49 +38,32 @@ export async function attach(canvas, {manifestUrl,packUrl,transparentSky = false
       transport.requests++;
       transport.mode = entry.mode;
     }});
-    return {raw,manifest,reader,eager:await reader.read(manifest.eager)};
+    return {raw,manifest,reader,eagerWire:await reader.wireRun([manifest.eager])};
   })();
   scene.catch(()=>{});
-  let viewer, active;
+  let viewer, active, channel;
   try {
-    let variant, backend, module;
-    const gpu = isSecureContext && navigator.gpu;
-    const small = mode === 'dual' ? 'dual' : 'webgpu-only';
-    if (gpu) {
-      try {
-        const bundle = requestModule(small);
-        bundle.catch(()=>{});
-        const {raw,eager} = await scene;
-        module = await bundle;
-        // A failed adapter/device cannot lock the caller's canvas into WebGPU.
-        // No blit or persistent second canvas: promote the surviving device.
-        const scratch = canvas.ownerDocument.createElement('canvas');
-        const {pxW,pxH} = sizeFor(canvas);
-        scratch.width = canvas.width = pxW;
-        scratch.height = canvas.height = pxH;
-        viewer = await module.Viewer.create(scratch,raw,eager,false,transparentSky);
-        viewer.bind_canvas(canvas);
-        backend = 'WebGPU'; variant = small;
-      } catch (error) {
-        await scene;  // bad scene data never downloads the fallback
-        viewer?.free?.(); viewer = null;
-        if (mode === 'webgpu-only') throw error;
-      }
-    }
-    if (!viewer) {
-      if (mode === 'webgpu-only') throw Error('WebGPU unavailable on this browser or origin');
-      const bundle = requestModule('dual');
-      bundle.catch(()=>{});
-      const {raw,eager} = await scene;
-      const {pxW,pxH} = sizeFor(canvas);
-      canvas.width = pxW; canvas.height = pxH;
-      if (transparentSky && !canvas.getContext('webgl2',{alpha:true,premultipliedAlpha:true})
-          ?.getContextAttributes()?.alpha) throw Error('WebGL 2 needs an alpha-enabled canvas for transparent sky');
-      module = await bundle;
-      viewer = await module.Viewer.create(canvas,raw,eager,true,transparentSky);
-      backend = 'WebGL2'; variant = 'dual';
-    }
-    const {manifest,reader,eager,raw} = await scene;
+    const result = await openRenderer({
+      mode,hasGpu:!!(isSecureContext && navigator.gpu),load:requestModule,scene,canvas,transparentSky,
+      signal:abort.signal,
+      surface:(visible,gl)=>{
+        const {pxW,pxH}=sizeFor(visible);
+        visible.width=pxW;visible.height=pxH;
+        if (gl) {
+          if (transparentSky && !visible.getContext('webgl2',{alpha:true,premultipliedAlpha:true})
+              ?.getContextAttributes()?.alpha) throw Error('WebGL 2 needs an alpha-enabled canvas for transparent sky');
+          return visible;
+        }
+        // A failed adapter/device must not lock the caller's canvas to WebGPU.
+        const scratch=visible.ownerDocument.createElement('canvas');
+        scratch.width=pxW; scratch.height=pxH;
+        return scratch;
+      },
+      promote:(v,visible,gl)=>{if(!gl)v.bind_canvas(visible);},
+    });
+    ({viewer,channel}=result);
+    const {variant}=result, backend=result.gl?'WebGL2':'WebGPU';
+    const {manifest,reader}=await scene;
     let measured = sizeFor(canvas);
     const onResize = () => { measured = sizeFor(canvas); };
     const observer = new ResizeObserver(onResize);
@@ -98,7 +76,7 @@ export async function attach(canvas, {manifestUrl,packUrl,transparentSky = false
       inUse.delete(canvas);
     };
     active = createRuntime({canvas,viewer,manifest,reader,transport,variant,backend,adapter:viewer.adapter(),
-      beginWorker:palette=>openBakeWorker(variant,module.compiledModule(),raw,eager,palette),
+      channel,
       camera,cameraLimits,bindInput:handlers=>bindCameraInput(canvas,viewer.input_recognizer(),handlers,
         {interactive,report:e=>window.reportError ? window.reportError(e) : console.error(e)}),
       env:{epoch,size:()=>measured,measure:onResize,now:()=>performance.now(),
@@ -120,7 +98,7 @@ export async function attach(canvas, {manifestUrl,packUrl,transparentSky = false
     active.start(performance.now()-epoch);
     return active.api;
   } catch (error) {
-    if (active) active.dispose(); else { viewer?.free?.(); abort.abort(); inUse.delete(canvas); }
+    if (active) active.dispose(); else { channel?.dispose(); viewer?.free?.(); abort.abort(); inUse.delete(canvas); }
     throw error;
   }
 }
