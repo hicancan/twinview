@@ -855,6 +855,7 @@ impl Scene {
     /// reprioritizes and prunes its range queue with this deterministic order.
     pub fn stream_visible(&self, cam: &Camera) -> Vec<usize> {
         let vp = cam.vp();
+        let quality = crate::quality::ScreenError::from_camera(cam);
         let [bottom, top] = self.terrain.height_range().unwrap_or([0., 0.]);
         let bottom = (bottom as f32).min(0.) - 2.;
         let top = (top as f32).max(0.) + 150.;
@@ -864,10 +865,24 @@ impl Scene {
             .filter(|j| {
                 let chunk = &self.manifest.chunks[*j];
                 let [x0, y0, x1, y1] = chunk.bounds;
-                let [a,b,c,d,e,f] = chunk.bounds_m.unwrap_or([x0,y0,bottom,x1,y1,top]);
-                intersects(vp, Vec3::new(a,b,c), Vec3::new(d,e,f))
+                let bounds = chunk.bounds_m.unwrap_or([x0,y0,bottom,x1,y1,top]);
+                let [a,b,c,d,e,f] = bounds;
+                intersects(vp, Vec3::new(a,b,c), Vec3::new(d,e,f)) &&
+                    chunk.geometric_error_m.is_none_or(|error_m| crate::quality::refine(
+                        quality.projected_pixels(bounds,error_m), self.sections.contains_key(j)))
             })
             .collect()
+    }
+    /// Previously refined, measured tiles that no longer warrant detail.
+    /// Unknown/offscreen tiles are only managed by normal cache residency.
+    pub fn stream_lod_drop(&self, cam: &Camera) -> Vec<usize> {
+        let quality = crate::quality::ScreenError::from_camera(cam);
+        self.loaded().filter(|i| {
+            let c = &self.manifest.chunks[*i];
+            c.bounds_m.zip(c.geometric_error_m).is_some_and(|(bounds, error_m)| {
+                !crate::quality::refine(quality.projected_pixels(bounds,error_m), true)
+            })
+        }).collect()
     }
     pub fn priority(&self) -> &[usize] {
         &self.priority

@@ -164,6 +164,11 @@ impl Viewer {
         camera.check().map_err(err)?;
         Ok(self.scene.stream_visible(&camera).into_iter().map(|i| i as u32).collect())
     }
+    pub fn stream_lod_drop(&self, json: &str) -> Result<Vec<u32>, JsValue> {
+        let cam: Camera = serde_json::from_str(json).map_err(err)?;
+        cam.check().map_err(err)?;
+        Ok(self.scene.stream_lod_drop(&cam).into_iter().map(|i| i as u32).collect())
+    }
     pub fn priority(&self) -> Vec<u32> {
         self.scene.priority().iter().map(|&i| i as u32).collect()
     }
