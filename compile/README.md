@@ -72,8 +72,9 @@ this footprint, even where the display has a 5 cm backing at the toe. Then use
 each `(Polygon, (ox,oy,oz,dz_dx,dz_dy))` in `faces` to emit the true top into
 the walk field: `z=oz+dz_dx*(x-ox)+dz_dy*(y-oy)`. XY is projected metres
 relative to the manifest origin, Z is site vertical metres, not height above a
-previous stage. Faces go from the toe, over the authored steps, bevels (when
-present) or ramp, to the upper landing. Adjacent tread boundaries can have
+previous stage. Faces go from the toe, over the full authored step treads or
+real ramp, to the upper landing. `nosing_m` is an ornamental display bevel,
+not a second physical ramp; changing it cannot alter a foot's height. Adjacent tread boundaries can have
 distinct Z values: don't average or bridge a real step. `edges` are immutable
 `(LineString, lower_z, upper_z)` riser descriptors, not extra walk faces.
 The display and this contract use the same structural stations. The physical

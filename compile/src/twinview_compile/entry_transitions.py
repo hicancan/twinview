@@ -109,12 +109,13 @@ class Transition:
         # the flight or a route through its sides.
         return self.frame.poly(self.toe+.05,self.left,self.upper,self.right)
 
-    def _sections(self):
+    def _sections(self, *, display=False):
         """Ordered structural top strips: u0, u1, z0, z1, lower lip (or None).
 
         Z is relative to the registered building base. Unequal elevations on
         neighbouring boundaries are intentional risers, not interpolation knots.
         Paint, skirt depths, soil backing and glazing are not part of this list.
+        The unmeasured cosmetic nosing is only a visual subdivision of a tread.
         """
         if self.kind == 'ramp':
             yield self.toe,self.toe+self.run,0.,self.rise,None
@@ -123,7 +124,7 @@ class Transition:
                 a=self.toe+i*self.run
                 b=self.toe+(i+1)*self.run
                 z=(i+1)*self.rise
-                if self.bevel:
+                if display and self.bevel:
                     lip=z-self.bevel*.5
                     yield a,a+self.bevel,lip,z,i*self.rise
                     yield a+self.bevel,b,z,z,None
@@ -182,7 +183,7 @@ class Transition:
                 if za==0: side=side[:3]
                 if rev: side.reverse()
                 face(side)
-        for a,b,za,zb,lip in self._sections():
+        for a,b,za,zb,lip in self._sections(display=True):
             if lip is not None:
                 face([(a,right,lip),(a,left,lip),(a,left,za),(a,right,za)])
             strip(a,b,za,zb)

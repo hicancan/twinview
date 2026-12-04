@@ -88,7 +88,7 @@ class ExteriorTransitionsTest(unittest.TestCase):
         for i,(edge,lo,hi) in enumerate(a['edges']):
             self.assertAlmostEqual(edge.length,4.)
             self.assertAlmostEqual(lo,base+i*.14)
-            self.assertAlmostEqual(hi,base+(i+1)*.14-.01)
+            self.assertAlmostEqual(hi,base+(i+1)*.14)
             station=e.toe+(i+.5)*.45
             self.assertEqual(len(values(Point(station,0))),1)
             self.assertAlmostEqual(values(Point(station,0))[0],base+(i+1)*.14)
@@ -96,6 +96,10 @@ class ExteriorTransitionsTest(unittest.TestCase):
         self.assertEqual(values(Point(e.toe+1,e.left-.01)),[])
         self.assertAlmostEqual(values(Point(e.upper-.1,0))[0],base+.70)
         self.assertEqual(a,replace(e,material='decorative-paint').support_profile(base))
+        self.assertEqual(a,replace(e,bevel=.0).support_profile(base))
+        self.assertEqual(len(faces),6)  # one complete cap per level and a landing, never a cosmetic bevel
+        self.assertTrue(all(plane[3:]==(0.,0.) for _,plane in faces))
+        self.assertAlmostEqual(values(Point(e.toe+.002,0))[0],base+.14)
         for invalid in [None,float('nan'),float('inf'),True]:
             with self.assertRaises(ValueError): e.support_profile(invalid)
 
