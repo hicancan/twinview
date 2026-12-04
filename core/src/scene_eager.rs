@@ -168,6 +168,7 @@ impl Receiver {
         ensure!(!self.failed && self.received == self.lengths, "incomplete eager upload");
         let Self { header,manifest,world,lamps,terrain,field,dry,.. } = self;
         let [width,height] = header.lamp_size;
+        let coarse_roofs: BTreeMap<_,_> = world.header.roofs.into_iter().collect();
         let scene = Scene {
             manifest,
             eager: Section{meshes:Vec::new(),instances:Vec::new()},
@@ -177,10 +178,10 @@ impl Receiver {
             building_meta:BuildingMetadata {
                 by_building:header.building_metadata,by_context:BTreeMap::new(),ground:None,fallback:0,
             },
-            roofs:RwLock::new(world.header.roofs.into_iter().collect()),
+            roofs:RwLock::new(coarse_roofs.clone()),
             terrain:terrain.finish()?,
             prepared_support:BTreeMap::new(),
-            eager_support:Some(EagerSupport{building_ranges:header.building_ranges,dry}),
+            eager_support:Some(EagerSupport{building_ranges:header.building_ranges,dry,coarse_roofs}),
         };
         let assets = Assets {
             world:world.geometry,

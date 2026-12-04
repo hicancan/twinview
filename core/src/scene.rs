@@ -77,6 +77,9 @@ pub struct Palette {
 pub struct Chunk {
     pub id: String,
     pub bounds: [f32; 4],
+    /// Actual payload envelope, not the cell that owns the chunk.
+    pub bounds_m: Option<[f32; 6]>,
+    pub geometric_error_m: Option<f32>,
     pub buildings: Vec<u16>,
     #[serde(flatten)]
     pub span: Span,
@@ -118,7 +121,11 @@ impl Manifest {
                         .all(|&b| (b as usize) < self.buildings.len())
                     && c.bounds.iter().all(|v| v.is_finite())
                     && c.bounds[0] <= c.bounds[2]
-                    && c.bounds[1] <= c.bounds[3],
+                    && c.bounds[1] <= c.bounds[3]
+                    && c.bounds_m.is_none_or(|b| {
+                        b.iter().all(|v| v.is_finite()) && (0..3).all(|i| b[i]<=b[i+3])
+                    })
+                    && c.geometric_error_m.is_none_or(|v| v.is_finite() && v>=0.),
                 "invalid chunk descriptor"
             );
             end = c.span.end()?;
@@ -425,6 +432,8 @@ struct DryFace {
 struct EagerSupport {
     building_ranges: Vec<Option<[f32; 2]>>,
     dry: Vec<DryFace>,
+    #[cfg(any(target_arch = "wasm32", test))]
+    coarse_roofs: BTreeMap<u16, Option<Vec3>>,
 }
 
 pub struct Scene {
@@ -508,7 +517,10 @@ impl BuildingMetadata {
                 .by_context
                 .get(&anchor_key(inst.pos))
                 .copied()
-                .unwrap_or_else(|| encode_building(inst.pos.z, self.fallback));
+                .unwrap_or_else(|| {
+                    let material = self.ground.as_ref().map_or(self.fallback, |g| g.sample(inst.pos.truncate()));
+                    encode_building(inst.pos.z, material)
+                });
         }
         self.by_building
             .get(inst.building as usize)
@@ -801,6 +813,9 @@ impl Scene {
         Ok(())
     }
     pub fn add(&mut self, id: usize, b: &[u8]) -> Result<()> {
+        self.add_section(id, b, false)
+    }
+    fn add_section(&mut self, id: usize, b: &[u8], transient: bool) -> Result<()> {
         ensure!(self.eager_support.is_none(), "prepared viewers accept detail from their Worker");
         ensure!(self.has_palette(), "load palette before detail");
         if self.sections.contains_key(&id) {
@@ -813,7 +828,7 @@ impl Scene {
         );
         let sec = Section::parse(b, &self.manifest.materials)?;
         self.validate(&sec, false)?;
-        self.building_meta.index_context(&sec);
+        if !transient { self.building_meta.index_context(&sec); }
         self.hidden.extend(c.buildings.iter().copied());
         if let Ok(roofs) = self.roofs.get_mut() {
             for &building in &c.buildings {
@@ -824,7 +839,7 @@ impl Scene {
             }
         }
         self.sections.insert(id, sec);
-        if self.sections.len() == self.manifest.chunks.len() {
+        if !transient && self.sections.len() == self.manifest.chunks.len() {
             self.building_meta.ground = None;
         }
         Ok(())
@@ -834,6 +849,11 @@ impl Scene {
         &self.terrain
     }
     pub fn visible(&self, cam: &Camera) -> Vec<usize> {
+        self.stream_visible(cam).into_iter().filter(|j| !self.sections.contains_key(j)).collect()
+    }
+    /// Rank all eligible chunk IDs, including residents. The bake worker
+    /// reprioritizes and prunes its range queue with this deterministic order.
+    pub fn stream_visible(&self, cam: &Camera) -> Vec<usize> {
         let vp = cam.vp();
         let [bottom, top] = self.terrain.height_range().unwrap_or([0., 0.]);
         let bottom = (bottom as f32).min(0.) - 2.;
@@ -842,9 +862,10 @@ impl Scene {
             .iter()
             .copied()
             .filter(|j| {
-                let [x0, y0, x1, y1] = self.manifest.chunks[*j].bounds;
-                !self.sections.contains_key(j)
-                    && intersects(vp, Vec3::new(x0, y0, bottom), Vec3::new(x1, y1, top))
+                let chunk = &self.manifest.chunks[*j];
+                let [x0, y0, x1, y1] = chunk.bounds;
+                let [a,b,c,d,e,f] = chunk.bounds_m.unwrap_or([x0,y0,bottom,x1,y1,top]);
+                intersects(vp, Vec3::new(a,b,c), Vec3::new(d,e,f))
             })
             .collect()
     }
@@ -1439,6 +1460,7 @@ mod visibility_tests {
             .map(|id| Chunk {
                 id: id.to_string(),
                 bounds: [-128., -128., 128., 128.],
+                bounds_m: None, geometric_error_m: None,
                 buildings: vec![],
                 span: Span {
                     offset: 28 + id * 14,
@@ -1519,6 +1541,39 @@ mod visibility_tests {
     }
 
     #[test]
+    fn prepared_eviction_restores_coarse_roof_flags_and_support_before_revisiting() {
+        let mut worker = scene(false);
+        worker.manifest.chunks[0].buildings = vec![0];
+        worker.sections.get_mut(&0).unwrap().instances[0].pos.z += 2.;
+        let mut source = scene(false);
+        source.sections.clear();
+        source.hidden.clear();
+        source.priority = vec![0,1];
+        source.manifest.chunks[0].buildings = vec![0];
+        let roof = source.building_top(0,1.).unwrap();
+        let eager = source.prepare_eager().unwrap();
+        let mut receiver = eager::Receiver::new(source.manifest,eager.header).unwrap();
+        for (kind, bytes) in eager.fields.into_iter().enumerate() {
+            receiver.write(kind,0,&bytes).unwrap();
+        }
+        let (mut display,_) = receiver.finish().unwrap();
+        for _ in 0..2 {
+            let packet = worker.packet(0,&[]).unwrap();
+            let support = vec![[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]]];
+            assert_eq!(display.building_top(0,1.),Some(roof));
+            display.commit_packet(0,packet.header,support).unwrap();
+            assert_ne!(display.building_top(0,1.),Some(roof));
+            assert_eq!(prepared::flags(&display,None)[1][0],1);
+            assert!(display.prepared_support.contains_key(&0));
+            display.evict_packet(0).unwrap();
+            assert_eq!(display.building_top(0,1.),Some(roof));
+            assert_eq!(prepared::flags(&display,None)[1][0],0);
+            assert!(!display.prepared_support.contains_key(&0));
+            assert!(display.evict_packet(0).is_err());
+        }
+    }
+
+    #[test]
     fn ground_material_and_base_are_shared_by_all_building_parts() {
         let scene = scene(true);
         assert_eq!(std::mem::offset_of!(Vertex, building), 44);
@@ -1583,6 +1638,18 @@ mod visibility_tests {
         assert!((decode_base(key) - 2.345).abs() < 1e-6);
         assert!(section.v.iter().all(|v| v.building == key));
         assert_ne!(section.v[0].position[2], section.v[3].position[2]);
+
+        let expected = scene.packet(1,&[]).unwrap();
+        let mut producer = self::scene(false);
+        producer.sections.clear();
+        producer.hidden.clear();
+        for _ in 0..2 {
+            let actual = producer.stream_packet(1,&raw).unwrap();
+            assert_eq!(actual.fields, expected.fields);
+            assert_eq!(producer.loaded().count(),0);
+            assert!(producer.building_meta.by_context.is_empty());
+            assert!(producer.building_meta.ground.is_some());
+        }
     }
 
     #[test]
