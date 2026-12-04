@@ -3,8 +3,10 @@
 Walking is an opt-in capability of the shared camera and renderer, not a second
 camera or a `setMode` command. Camera zoom changes one clearance over the active
 support. At eye height the single rendered view is horizontal by default,
-1.6 m above the floor, with a 75° vertical lens. Raising it eases back to the
-existing orbit optics. An unsupported focus remains above walking height.
+1.6 m above the body's physical support, with a 75° vertical lens. This is
+not the height of a separate orbit/visual terrain sample. `eyeOverSupportM`
+is measured from `footM` when a stance exists. Raising the camera eases back
+to the existing orbit optics. An unsupported focus remains above walking height.
 Movement uses a swept disc, acceleration and smoothed look without head bob.
 The speed vignette reduces edge RGB by at most 10% and leaves ordinary walking
 and the existing map presentation unchanged.

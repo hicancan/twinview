@@ -177,6 +177,187 @@ fn one_height_axis_round_trips_and_at_eye_level_is_horizontal_without_bob() {
 }
 
 #[test]
+fn planted_camera_and_route_start_preview_use_the_actual_physical_support() {
+    // Match the RC failure mode: the published orbit datum is 52 mm above
+    // the separately encoded walk field. It is not a second place to stand.
+    const GROUND_Z: f32 = -0.052266;
+    let map = flat();
+    let model = CameraModel::new([500_000., 0.], &map).unwrap();
+    let dry_ground = Terrain::from_triangles(slab([-36., 36.], [-36., 36.], [GROUND_Z; 2]));
+    let world = WalkWorld::new(dry_ground, WalkSite::default()).unwrap();
+    let mut walk = WalkController::new(WalkSettings::default()).unwrap();
+    let viewport = Viewport::pixels(960, 540);
+    let limits = CameraLimits::default();
+    let view = CameraPose {
+        center: model.lng_lat([0., 0.]).unwrap(),
+        zoom: 17.,
+        bearing: 0.,
+        pitch: 83.,
+        padding: CameraPadding::default(),
+    };
+    let pose = walk
+        .spawn_at(&world, &model, view, viewport, limits, &dry([0., 0.]))
+        .unwrap()
+        .unwrap();
+    let first = walk
+        .input(
+            &world,
+            &model,
+            pose,
+            viewport,
+            limits,
+            &InputFrame::default(),
+            0.,
+        )
+        .unwrap();
+    let foot_z = first.foot_m.unwrap()[2];
+    assert!((foot_z - f64::from(GROUND_Z)).abs() < 1e-8);
+    let eye = f64::from(first.camera.position[2]) - foot_z;
+    assert!(
+        (eye - 1.6).abs() < 1e-5,
+        "spawn eye over actual support: {eye}"
+    );
+    assert!((first.eye_over_support_m - eye).abs() < 1e-10);
+    assert!(first.first_person_weight > 0.99999);
+
+    let points = [view.center, model.lng_lat([0., 2.]).unwrap()];
+    let start = walk
+        .prepare_following(&world, &model, points.map(RoutePoint::Ground).to_vec())
+        .unwrap()
+        .unwrap();
+    let preview = walk
+        .preview_following(&start, &world, &model, pose, viewport)
+        .unwrap();
+    assert!((f64::from(preview.position[2]) - foot_z - 1.6).abs() < 1e-5);
+
+    // The 1.6 m end of the zoom axis must not introduce a 52 mm jump. The
+    // map end still uses the published orbit datum, not the foot's plane.
+    let slightly_up = model
+        .pose_at_clearance(view, viewport, limits, 1.601)
+        .unwrap();
+    let almost_planted = walk
+        .input(
+            &world,
+            &model,
+            slightly_up,
+            viewport,
+            limits,
+            &InputFrame::default(),
+            0.,
+        )
+        .unwrap();
+    assert!((f64::from(almost_planted.camera.position[2]) - foot_z - 1.601).abs() < 1e-5);
+    let high = model
+        .pose_at_clearance(view, viewport, limits, 40.)
+        .unwrap();
+    let orbit = walk
+        .input(
+            &world,
+            &model,
+            high,
+            viewport,
+            limits,
+            &InputFrame::default(),
+            0.,
+        )
+        .unwrap();
+    assert_eq!(
+        orbit.camera.position,
+        model.scene_camera(&high, viewport).unwrap().position
+    );
+}
+
+#[test]
+fn planted_camera_reports_actual_support_even_on_the_first_frame_of_a_step() {
+    // The render/orbit terrain also slopes across the step, but its change
+    // between the previous and current XY must not alter the blend telemetry.
+    let map = Terrain::from_triangles(slab([-4., 4.], [-4., 4.], [2., -2.]));
+    let ground =
+        Terrain::from_triangles(slab([-4., 0.], [-4., 4.], [0.; 2]).into_iter().chain(slab(
+            [0., 4.],
+            [-4., 4.],
+            [0.145; 2],
+        )));
+    let world = WalkWorld::new(ground, WalkSite::default()).unwrap();
+    for direction in [1., -1.] {
+        let mut h = Harness::new(&map, &world, dry([-0.75 * direction, 0.]));
+        h.pose = h
+            .model
+            .pose_at_clearance(
+                h.pose,
+                Viewport::pixels(960, 540),
+                CameraLimits::default(),
+                1.6,
+            )
+            .unwrap();
+        let mut crossed = false;
+        for _ in 0..55 {
+            let f = h.frame(
+                &world,
+                WalkInput {
+                    move_axis: [direction, 0.],
+                    ..Default::default()
+                },
+                1. / 60.,
+            );
+            let [x, _, z] = f.foot_m.unwrap();
+            let eye = f64::from(f.camera.position[2]) - z;
+            assert!((eye - 1.6).abs() < 1e-5, "eye at ({x:.4}, {z:.4}): {eye}");
+            assert!((f.eye_over_support_m - eye).abs() < 1e-10);
+            assert!(f.first_person_weight > 1. - 1e-12);
+            crossed |= x * direction > 0.05;
+        }
+        assert!(
+            crossed,
+            "walking step fixture must reach the opposite tread"
+        );
+    }
+}
+
+#[test]
+fn near_ground_camera_does_not_snap_to_an_upper_overlapping_support() {
+    let map = flat();
+    let ground = Terrain::from_triangles(
+        slab([-4., 4.], [-4., 4.], [0.; 2])
+            .into_iter()
+            .chain(slab([0., 4.], [-4., 4.], [3.; 2])),
+    );
+    let world = WalkWorld::new(ground, WalkSite::default()).unwrap();
+    let mut h = Harness::new(&map, &world, dry([-0.75, 0.]));
+    for _ in 0..55 {
+        h.frame(
+            &world,
+            WalkInput {
+                move_axis: [1., 0.],
+                ..Default::default()
+            },
+            1. / 60.,
+        );
+    }
+    let planted = h.frame(&world, WalkInput::default(), 0.);
+    let [x, _, z] = planted.foot_m.unwrap();
+    assert!(
+        x > 0.05 && z.abs() < 1e-8,
+        "must be under the upper floor: {x}, {z}"
+    );
+    h.pose = h
+        .model
+        .pose_at_clearance(
+            h.pose,
+            Viewport::pixels(960, 540),
+            CameraLimits::default(),
+            1.601,
+        )
+        .unwrap();
+    let rising = h.frame(&world, WalkInput::default(), 0.);
+    assert!(
+        (rising.eye_over_support_m - 1.601).abs() < 1e-5,
+        "wrong layer: {}",
+        rising.eye_over_support_m
+    );
+}
+
+#[test]
 fn swept_body_slides_diagonal_walls_and_refuses_water_or_an_unloaded_deck() {
     let terrain = flat();
     let world = WalkWorld::new(

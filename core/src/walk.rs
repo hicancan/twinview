@@ -121,6 +121,7 @@ pub struct WalkFrame {
     pub pose: CameraPose,
     pub support: Option<WalkSurface>,
     pub foot_m: Option<[f64; 3]>,
+    /// Lens height above the physical foot, or orbit clearance without a stance.
     pub eye_over_support_m: f64,
     pub first_person_weight: f64,
     pub vignette: f32,
@@ -963,7 +964,7 @@ impl WalkController {
                     self.requested_floor(world, walk.floor_step);
                 }
                 if let Some(px) = walk.ground_tap {
-                    let view = self.camera(world, model, pose, viewport, Some(foot))?;
+                    let (view, _) = self.camera(world, model, pose, viewport, Some(foot))?;
                     if let Some((o, d)) = model.local_ray(&view, viewport, px) {
                         if let Some(t) = world.target_on_ray(
                             foot.layer,
@@ -1056,18 +1057,11 @@ impl WalkController {
             self.visual_support_z =
                 Some(old + (foot.position.z - old) * (1. - (-dt / 0.055).exp()));
         }
-        let camera = self.camera(world, model, pose, viewport, foot)?;
+        let (camera, weight) = self.camera(world, model, pose, viewport, foot)?;
         let height = foot.map_or_else(
             || self.height(model, &camera, pose),
-            |foot| f64::from(camera.position[2]) - self.visual_support_z.unwrap_or(foot.position.z),
+            |foot| f64::from(camera.position[2]) - foot.position.z,
         );
-        let weight = foot.map_or(0., |_| {
-            first_person_weight_from_height(
-                self.height(model, &basis_camera, pose),
-                self.settings.eye_height_m,
-                self.settings.map_height_m,
-            )
-        });
         let speed = self.velocity.length();
         let fast = ((speed - self.settings.speed_m_s)
             / (self.settings.boost_m_s - self.settings.speed_m_s).max(0.01))
@@ -1095,7 +1089,7 @@ impl WalkController {
         pose: CameraPose,
         viewport: Viewport,
         foot: Option<Foot>,
-    ) -> Result<Camera> {
+    ) -> Result<(Camera, f64)> {
         self.camera_with_support(world, model, pose, viewport, foot, self.visual_support_z)
     }
 
@@ -1107,7 +1101,7 @@ impl WalkController {
         viewport: Viewport,
         foot: Option<Foot>,
         visual_support_z: Option<f64>,
-    ) -> Result<Camera> {
+    ) -> Result<(Camera, f64)> {
         let mut view = model.scene_camera(&pose, viewport)?;
         let origin = DVec3::from_array(view.position.map(f64::from));
         let height = self.height(model, &view, pose);
@@ -1124,15 +1118,21 @@ impl WalkController {
                     .to_array()
                     .map(|v| v as f32);
             }
-            Self::terrain_clearance(model, &mut view, self.settings.eye_height_m);
-            return Ok(view);
+            Self::terrain_clearance(&mut view, self.settings.eye_height_m, |xy| {
+                model.ground_height_local(xy)
+            });
+            return Ok((view, 0.));
         };
-        let surface = visual_support_z.unwrap_or(foot.position.z);
         let w = first_person_weight_from_height(
             height,
             self.settings.eye_height_m,
             self.settings.map_height_m,
         );
+        // Smooth the view only during the blend. At walking height the
+        // camera stands on the same physical support as the body, on the
+        // first frame of a step as well as over level ground.
+        let support = foot.position.z;
+        let surface = support + (visual_support_z.unwrap_or(support) - support) * (1. - w);
         let orbital = DQuat::from_array(view.quaternion.map(f64::from)).normalize();
         let facing = orbital * DQuat::from_rotation_x((90. + self.pitch - pose.pitch).to_radians());
         let orbit_xy = origin.truncate().lerp(foot.xy(), w);
@@ -1150,17 +1150,36 @@ impl WalkController {
         view.fov_v_deg =
             (f64::from(view.fov_v_deg) * (1. - w) + self.settings.field_of_view_deg * w) as f32;
         view.center_offset = view.center_offset.map(|x| x * (1. - w as f32));
-        if matches!(world.label(foot.layer), WalkSurface::Outdoors) {
-            Self::terrain_clearance(model, &mut view, self.settings.eye_height_m);
+        if foot.layer == 0 && w < 1. {
+            // A partially orbital lens is not over the foot. Blend its
+            // clearance datum at the lens XY too, so the independent orbit
+            // terrain cannot push up a grounded eye or jump at landing.
+            Self::terrain_clearance(&mut view, self.settings.eye_height_m, |xy| {
+                let orbit = model.ground_height_local(xy);
+                if w == 0. {
+                    return orbit;
+                }
+                // Follow the same sheet as the foot (e.g. under a bridge),
+                // never the highest surface with that projected XY.
+                let dry = world.surface_height_near(foot, DVec2::from_array(xy));
+                match (orbit, dry) {
+                    (Some(orbit), Some(dry)) => Some(orbit + (dry - orbit) * w),
+                    _ => orbit.or(dry),
+                }
+            });
         }
         view.check()?;
-        Ok(view)
+        Ok((view, w))
     }
-    // At oblique angles the lens is not above its ground anchor. Sample its
-    // true XY against the packed terrain, including the uphill case.
-    fn terrain_clearance(model: &CameraModel<'_>, view: &mut Camera, clearance: f64) {
+    // At oblique angles the lens is not above its ground anchor. Sample the
+    // appropriate surface at its true XY, including the uphill case.
+    fn terrain_clearance(
+        view: &mut Camera,
+        clearance: f64,
+        ground_at: impl FnOnce([f64; 2]) -> Option<f64>,
+    ) {
         let [x, y, z] = view.position;
-        if let Some(ground) = model.ground_height_local([x.into(), y.into()]) {
+        if let Some(ground) = ground_at([x.into(), y.into()]) {
             view.position[2] = z.max((ground + clearance) as f32);
         }
     }

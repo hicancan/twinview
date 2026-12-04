@@ -325,6 +325,9 @@ impl WalkWorld {
     pub(crate) fn surface_height(&self, layer: usize, xy: DVec2) -> Option<f64> {
         self.support(layer, xy, 0., None)
     }
+    pub(super) fn surface_height_near(&self, foot: Foot, xy: DVec2) -> Option<f64> {
+        self.support(foot.layer, xy, 0., Some(foot.position.z))
+    }
     fn region(&self, layer: usize) -> &Region {
         if layer == 0 {
             &self.exterior
