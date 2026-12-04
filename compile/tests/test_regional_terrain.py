@@ -110,3 +110,48 @@ def test_context_does_not_restore_cut_under_physical_transitions(tmp_path):
                         for tri in np.asarray(part.arrays()[0]).reshape(-1, 3, 3)])
     assert filled.intersection(reserved).area < 1.e-6
     assert filled.union(reserved).symmetric_difference(terrain.domain).area < 1.e-6
+
+def test_preserve_positive_footprint_not_the_whole_working_envelope(tmp_path):
+    t=fixture(); f=field(source(tmp_path))
+    evidence=box(-72,-70,60,95)
+    interior=[(x,y,t.ground(x,y)) for x in range(-70,61,6) for y in range(-65,96,9)]
+    old_mountain=t.ground(192,128)
+    reg=extend(t,f,footprint=evidence)
+    assert reg.protected.covers(evidence) and reg.protected.area<reg.core.area/2
+    assert max(abs(t.ground(x,y)-base) for x,y,base in interior)<1.e-7
+    assert abs(old_mountain-f.height(192,128))>1.
+    assert t.ground(192,128)==pytest.approx(f.height(192,128))
+    assert abs(sum(f.polygon.area for f in t.facets)-t.domain.area)<1.e-6
+
+
+def test_sparse_viewshed_domain_not_rectangular_and_includes_working_core(tmp_path):
+    runs=[[j,-4,3 if j>=0 else 2] for j in range(-4,4)]
+    f=field(source(tmp_path,tile_rows=runs));t=fixture()
+    extend(t,f)
+    assert not t.domain.covers(Point(950,-900))
+    assert t.domain.covers(Point(950,900))
+    assert union_all([v.polygon for v in t.facets]).symmetric_difference(t.domain).area < 1.e-6
+    with pytest.raises(ValueError,match='working core'):
+        field(source(tmp_path,tile_rows=[[3,-4,3]])).tile_layout()
+    with pytest.raises(ValueError,match='repeated'):
+        field(source(tmp_path,tile_rows=runs+runs[:1])).tile_layout()
+
+
+def test_wet_unknown_and_reserved_cuts_survive_background_fill(tmp_path):
+    from twinview_compile.regional_water import Body, partition
+    gp=[box(-138,-108,47,95),box(10,-32,119,150)]
+    t=fixture();r=extend(t,field(source(tmp_path)))
+    r.water=partition([Body('a',gp[0],2.),Body('b',gp[1],-3.)])
+    cuts=[box(-9,-405,9,-200),box(655,121,681,222)]
+    parts=list(context_meshes(t,{},'grass',reserved_surfaces=cuts))
+    plane=[];dry=[]
+    for _,part in parts:
+        verts=np.asarray(part.positions).reshape(-1,3,3)
+        clips=[Polygon(tri[:,:2]) for tri in verts]
+        if part.material=='water':
+            assert all(len(set(tri[:,2]))==1 and tri[0,2] in (2.,-3.) for tri in verts)
+            plane+=clips
+        else:dry+=clips
+    assert union_all(dry).intersection(r.water.wet).area<1.e-6
+    assert union_all(plane).symmetric_difference(r.water.wet.difference(r.water.uncertain)).area<1.e-6
+    assert union_all(dry+plane).intersection(union_all(cuts)).area<1.e-6

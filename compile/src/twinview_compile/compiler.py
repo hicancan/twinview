@@ -250,6 +250,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
             palette.meshes.append(mesh_from(part, material_ids[material], palette=True))
     palette_count = len(palette.meshes)
 
+    entry_cuts = ()  # filled by physical-entry ownership when that layer is present
     # 4. eager: ground tiles and every building's coarse mass
     # A physical flight or ramp owns its footprint before flat surfacing.
     entry_cuts = tuple(e.ground_cut() for e in entries.values())
@@ -272,9 +273,10 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     if region := getattr(terrain, 'region', None):
         from .regional_terrain import context_meshes
         land_material = rules['layers']['campuses']
-        for corner, part in context_meshes(terrain, soup, land_material, reserved_surfaces=entry_cuts):
+        for corner, part in context_meshes(terrain, soup, land_material,
+                    water_material=rules['layers']['waters'],reserved_surfaces=entry_cuts):
             eager.instances.append(Instance(palette_count + len(eager.meshes), *corner))
-            eager.meshes.append(mesh_from(part, material_ids[land_material], corner))
+            eager.meshes.append(mesh_from(part, material_ids[part.material], corner))
     replaced = defaultdict(set)
     for entry in entries.values():
         # Tight local origin keeps small tread nosings and riser heights precise.
