@@ -1,0 +1,134 @@
+name: Build and verify Twinview release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+# A manual run, including one launched against a tag, never publishes.
+permissions:
+  contents: read
+concurrency:
+  group: twinview-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: '1.96.0'
+  PYTHONUTF8: '1'
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - name: Verify package versions and the owner's tag
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            python3 tools/release.py version --tag "$GITHUB_REF_NAME"
+          else
+            python3 tools/release.py version
+          fi
+
+  web:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Set up locked Web build tools
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+          version=$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock", "rb"))["package"] if p["name"] == "wasm-bindgen"))')
+          cargo install wasm-bindgen-cli --version "=$version" --locked
+          archive="$RUNNER_TEMP/binaryen-129.tar.gz"
+          curl --retry 3 -fsSL https://github.com/WebAssembly/binaryen/releases/download/version_129/binaryen-version_129-x86_64-linux.tar.gz -o "$archive"
+          echo "50b9fa62b9abea752da92ec57e0c555fee578760cd237c40107957715d2976ba  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/binaryen-version_129/bin" >> "$GITHUB_PATH"
+      - name: Build both variants and verify the packed library from a clean consumer
+        run: |
+          python3 build-web.py --library-only --variant auto --renderer-revision "$(git rev-parse HEAD)" --out "$RUNNER_TEMP/web"
+          python3 tools/release.py web --source "$RUNNER_TEMP/web" --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: part-web, path: dist/, if-no-files-found: error}
+
+  windows:
+    needs: version
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with: {python-version: '3.12'}
+      - name: Build the x64 native host and resolve every exported C entry
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $targetDir = Join-Path $env:RUNNER_TEMP native-build
+          cargo build --locked --release --lib --manifest-path windows/Cargo.toml --target x86_64-pc-windows-msvc --target-dir $targetDir
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/release.py windows --source (Join-Path $targetDir 'x86_64-pc-windows-msvc/release') --out dist
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: part-windows, path: dist/, if-no-files-found: error}
+
+  android:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - name: Build the embedded host, two ABIs and Kotlin bindings
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-linux-android,x86_64-linux-android
+          ndk="$ANDROID_HOME/ndk/28.2.13676358"
+          if [ ! -d "$ndk" ]; then "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358'; fi
+          python3 android/host/build.py --ndk "$ndk" --out "$RUNNER_TEMP/host" --target-dir "$RUNNER_TEMP/native-build"
+          python3 tools/release.py android --source "$RUNNER_TEMP/host" --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: part-android, path: dist/, if-no-files-found: error}
+
+  verify:
+    needs: [web, windows, android]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {pattern: 'part-*', path: dist, merge-multiple: true}
+      - name: Cross-check native and npm source IDs, WASM parity and checksums
+        run: |
+          python3 tools/release.py verify --out dist
+          (cd dist && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: verified-release, path: dist/, if-no-files-found: error}
+
+  publish:
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: verified-release, path: dist}
+      - name: Publish only the existing owner-created tag; never overwrite assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
