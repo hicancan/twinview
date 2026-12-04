@@ -209,6 +209,38 @@ impl Batch {
             crown,
         }
     }
+    #[cfg(target_arch = "wasm32")]
+    async fn streamed(
+        device: &w::Device, queue: &w::Queue, geometry: Geometry,
+        budget: &mut crate::browser_startup::Budget,
+    ) -> Self {
+        async fn upload(
+            device: &w::Device, queue: &w::Queue, label: &str, usage: w::BufferUsages, data: &[u8],
+            budget: &mut crate::browser_startup::Budget,
+        ) -> w::Buffer {
+            let buffer = device.create_buffer(&w::BufferDescriptor {
+                label: Some(label), size: (data.len() as u64).max(4),
+                usage: usage | w::BufferUsages::COPY_DST, mapped_at_creation: false,
+            });
+            budget.checkpoint().await;
+            let mut offset = 0;
+            for part in data.chunks(crate::browser_startup::SLICE) {
+                queue.write_buffer(&buffer, offset, part);
+                offset += part.len() as u64;
+                budget.checkpoint().await;
+            }
+            buffer
+        }
+        let vertex = upload(device,queue,"world vertices",w::BufferUsages::VERTEX,
+            bytemuck::cast_slice(&geometry.v),budget).await;
+        let index = upload(device,queue,"indices",w::BufferUsages::INDEX,
+            bytemuck::cast_slice(&geometry.i),budget).await;
+        let crown = if geometry.crowns.is_empty() { None } else {
+            Some(upload(device,queue,"instanced canopies",w::BufferUsages::VERTEX,
+                bytemuck::cast_slice(&geometry.crowns),budget).await)
+        };
+        Self { count:geometry.i.len() as u32, geometry, vertex, index, crown }
+    }
     fn visible(&self, matrix: Mat4, flatten: f32) -> bool {
         self.geometry
             .scaled_bounds(flatten)
@@ -382,6 +414,27 @@ impl Renderer {
         height: u32,
         transparent_sky: bool,
     ) -> Result<(Self, Option<w::SurfaceConfiguration>)> {
+        Self::create_scene(instance,surface,scene,width,height,transparent_sky,None).await
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) async fn create_prepared(
+        instance: &w::Instance, surface: &w::Surface<'_>, scene: &Scene,
+        width: u32, height: u32, transparent_sky: bool, assets: crate::scene::eager::Assets,
+    ) -> Result<(Self, Option<w::SurfaceConfiguration>)> {
+        Self::create_scene(instance,Some(surface),scene,width,height,transparent_sky,
+            Some((assets.world,assets.night,assets.lake))).await
+    }
+
+    async fn create_scene(
+        instance: &w::Instance, surface: Option<&w::Surface<'_>>,
+        scene: &Scene, width: u32, height: u32, transparent_sky: bool,
+        prepared: Option<(Geometry,NightGround,Option<WaterPlane>)>,
+    ) -> Result<(Self, Option<w::SurfaceConfiguration>)> {
+        #[cfg(target_arch = "wasm32")]
+        let mut work = prepared.as_ref().map(|_| crate::browser_startup::Budget::new());
+        #[cfg(target_arch = "wasm32")]
+        if let Some(work) = &work { work.mark("twinview:eager-gpu-start"); }
         let ad = instance
             .request_adapter(&w::RequestAdapterOptions {
                 power_preference: w::PowerPreference::HighPerformance,
@@ -412,6 +465,11 @@ impl Renderer {
                 None,
             )
             .await?;
+        #[cfg(target_arch = "wasm32")]
+        if let Some(work) = &mut work {
+            work.reset();
+            work.mark("twinview:eager-device-ready");
+        }
         if let (Some(s), Some(c)) = (surface, config.as_ref()) {
             s.configure(&d, c);
         }
@@ -508,8 +566,24 @@ impl Renderer {
         let sh_group = [0, 1].map(|i| group(&d,&sl,&[lights[i].as_entire_binding(),w::BindingResource::TextureView(&entity_view)]));
         let tv = w::BindingResource::TextureView;
         let sp = w::BindingResource::Sampler;
-        let eager = Batch::new(&d, scene.gpu_geometry(None));
-        let lamp_ground = NightGround::build(&eager.geometry, &scene.manifest);
+        let (eager, lamp_ground, lake) = if let Some((geometry, night, lake)) = prepared {
+            #[cfg(target_arch = "wasm32")]
+            let eager = if let Some(work) = &mut work {
+                work.mark("twinview:eager-mesh-upload-start");
+                let batch = Batch::streamed(&d, &q, geometry, work).await;
+                work.mark("twinview:eager-mesh-upload-end");
+                batch
+            } else {
+                unreachable!("prepared GPU upload requires its budget")
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let eager = Batch::new(&d, geometry);
+            (eager, night, lake)
+        } else {
+            let eager = Batch::new(&d, scene.gpu_geometry(None));
+            let night = NightGround::build(&eager.geometry, &scene.manifest);
+            (eager, night, scene.reflection_plane())
+        };
         let lamp_field = d.create_texture(&w::TextureDescriptor {
             label: Some("road lamp illumination field"),
             size: w::Extent3d { width: lamp_ground.width, height: lamp_ground.height, depth_or_array_layers: 1 },
@@ -520,11 +594,29 @@ impl Renderer {
             usage: w::TextureUsages::TEXTURE_BINDING | w::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        q.write_texture(lamp_field.as_image_copy(), &lamp_ground.field, w::ImageDataLayout {
-            offset: 0,
-            bytes_per_row: Some(lamp_ground.width),
-            rows_per_image: Some(lamp_ground.height),
-        }, lamp_field.size());
+        fn lamp_rows(q: &w::Queue, texture: &w::Texture, rows: std::ops::Range<u32>, field: &[u8]) {
+            let width = texture.size().width;
+            let mut at = texture.as_image_copy();
+            at.origin.y = rows.start;
+            let data = &field[(rows.start*width) as usize..(rows.end*width) as usize];
+            q.write_texture(at,data,w::ImageDataLayout {
+                offset:0, bytes_per_row:Some(width), rows_per_image:None,
+            }, w::Extent3d{width,height:rows.len() as u32,depth_or_array_layers:1});
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(work) = &mut work {
+            work.mark("twinview:eager-light-field-start");
+            let rows = (crate::browser_startup::SLICE as u32 / lamp_ground.width).max(1);
+            for y in (0..lamp_ground.height).step_by(rows as usize) {
+                lamp_rows(&q,&lamp_field,y..(y+rows).min(lamp_ground.height),&lamp_ground.field);
+                work.checkpoint().await;
+            }
+            work.mark("twinview:eager-light-field-end");
+        } else {
+            lamp_rows(&q,&lamp_field,0..lamp_ground.height,&lamp_ground.field);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        lamp_rows(&q,&lamp_field,0..lamp_ground.height,&lamp_ground.field);
         let lamp_field = lamp_field.create_view(&Default::default());
         let lamp_sampler = d.create_sampler(&w::SamplerDescriptor {
             mag_filter: w::FilterMode::Linear,
@@ -566,6 +658,8 @@ impl Renderer {
                 sp(&mirror_sampler),
             ],
         );
+        #[cfg(target_arch = "wasm32")]
+        if let Some(work) = &mut work { work.mark("twinview:eager-pipelines-start"); work.checkpoint().await; }
         let surface_module = shader(
             &d,
             "surface and reflected materials",
@@ -578,6 +672,9 @@ impl Renderer {
                 include_str!("surface.wgsl")
             ),
         );
+
+        #[cfg(target_arch = "wasm32")]
+        if let Some(w) = &mut work { w.checkpoint().await; }
         let shadow_module = shader(
             &d,
             "cascade material cutouts",
@@ -587,6 +684,9 @@ impl Renderer {
                 include_str!("shadow.wgsl"),
             ),
         );
+
+        #[cfg(target_arch = "wasm32")]
+        if let Some(w) = &mut work { w.checkpoint().await; }
         let post_module = shader(
             &d,
             "tone and aerial perspective",
@@ -597,6 +697,9 @@ impl Renderer {
                 include_str!("post.wgsl")
             ),
         );
+
+        #[cfg(target_arch = "wasm32")]
+        if let Some(w) = &mut work { w.checkpoint().await; }
         let shade = PassPipelines {
             mesh: draw_pipe(
                 &d,
@@ -617,6 +720,9 @@ impl Renderer {
                 ("vs_crown", Some("fs")),
             ),
         };
+
+        #[cfg(target_arch = "wasm32")]
+        if let Some(w) = &mut work { w.checkpoint().await; }
         let shadow = PassPipelines {
             mesh: draw_pipe(
                 &d,
@@ -637,6 +743,9 @@ impl Renderer {
                 ("vs_crown", Some("fs_crown")),
             ),
         };
+
+        #[cfg(target_arch = "wasm32")]
+        if let Some(w) = &mut work { w.checkpoint().await; }
         let reflect = PassPipelines {
             mesh: draw_pipe(
                 &d,
@@ -657,6 +766,9 @@ impl Renderer {
                 ("vs_reflected_crown", Some("fs_reflected")),
             ),
         };
+
+        #[cfg(target_arch = "wasm32")]
+        if let Some(w) = &mut work { w.checkpoint().await; }
         let post = draw_pipe(
             &d,
             "resolve",
@@ -666,8 +778,26 @@ impl Renderer {
             Input::Screen,
             ("vs", Some("fs")),
         );
+        #[cfg(target_arch = "wasm32")]
+        if let Some(w) = &mut work { w.checkpoint().await; }
         let overlays = OverlayGpu::new(&d, format, DEP);
-        let night_lamps = (lamp_ground.count != 0).then(|| Batch::new(&d, lamp_ground.mesh));
+        #[cfg(target_arch = "wasm32")]
+        if let Some(w) = &mut work { w.mark("twinview:eager-pipelines-end"); w.checkpoint().await; }
+
+        #[cfg(target_arch = "wasm32")]
+        let night_lamps = if let Some(work) = &mut work {
+            work.mark("twinview:eager-light-mesh-start");
+            let lamps = if lamp_ground.count != 0 {
+                Some(Batch::streamed(&d,&q,lamp_ground.mesh,work).await)
+            } else { None };
+            work.mark("twinview:eager-light-mesh-end");
+            work.mark("twinview:eager-gpu-ready");
+            lamps
+        } else {
+            (lamp_ground.count != 0).then(|| Batch::new(&d,lamp_ground.mesh))
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let night_lamps = (lamp_ground.count != 0).then(|| Batch::new(&d,lamp_ground.mesh));
         let detail = scene
             .loaded()
             .map(|id| (id, Batch::new(&d, scene.gpu_geometry(Some(id)))))
@@ -690,7 +820,7 @@ impl Renderer {
                 shade,
                 shadow,
                 reflect,
-                lake: scene.reflection_plane(),
+                lake,
                 post,
                 sh_group,
                 surf_group,

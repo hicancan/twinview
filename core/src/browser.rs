@@ -9,6 +9,9 @@ use wasm_bindgen::prelude::*;
 
 #[path = "browser_bake.rs"]
 mod bake_bridge;
+#[path = "browser_eager.rs"]
+mod eager_bridge;
+pub use eager_bridge::EagerReceiver;
 #[path = "browser_camera.rs"]
 mod camera_bridge;
 #[path = "browser_input.rs"]
@@ -36,21 +39,17 @@ pub struct Viewer {
     pending_floor_view: Option<(f32, f32, Option<f32>)>,
     visibility: [Option<VisibilityQuery>; SLOT_COUNT],
 }
-#[wasm_bindgen]
+fn check_backend(gl: bool) -> Result<(), JsValue> {
+    if gl && !supports_webgl() { return Err(err("This WebGPU-only build has no WebGL 2 fallback.")); }
+    console_error_panic_hook::set_once();
+    Ok(())
+}
+
 impl Viewer {
-    #[wasm_bindgen(js_name=create)]
-    pub async fn create(
-        canvas: web_sys::HtmlCanvasElement,
-        manifest: String,
-        eager: Vec<u8>,
-        gl: bool,
-        transparent_sky: Option<bool>,
+    async fn open(
+        canvas: web_sys::HtmlCanvasElement, scene: Scene,
+        assets: Option<crate::scene::eager::Assets>, gl: bool, transparent_sky: bool,
     ) -> Result<Viewer, JsValue> {
-        if gl && !supports_webgl() {
-            return Err(err("This WebGPU-only build has no WebGL 2 fallback."));
-        }
-        console_error_panic_hook::set_once();
-        let scene = Scene::new(&manifest, &eager).map_err(err)?;
         let width = canvas.width().max(1);
         let height = canvas.height().max(1);
         let inst = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -64,11 +63,12 @@ impl Viewer {
         let surface = inst
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
             .map_err(err)?;
-        let (renderer, config) = Renderer::create_with_alpha(
-            &inst,Some(&surface),&scene,width,height,transparent_sky.unwrap_or(false),
-        )
-        .await
-        .map_err(err)?;
+        let result = if let Some(assets) = assets {
+            Renderer::create_prepared(&inst,&surface,&scene,width,height,transparent_sky,assets).await
+        } else {
+            Renderer::create_with_alpha(&inst,Some(&surface),&scene,width,height,transparent_sky).await
+        };
+        let (renderer, config) = result.map_err(err)?;
         Ok(Self {
             surface,
             instance: inst,
@@ -83,6 +83,33 @@ impl Viewer {
             visibility: std::array::from_fn(|_| None),
         })
     }
+}
+#[wasm_bindgen]
+impl Viewer {
+    #[wasm_bindgen(js_name=create)]
+    pub async fn create(
+        canvas: web_sys::HtmlCanvasElement,
+        manifest: String,
+        eager: Vec<u8>,
+        gl: bool,
+        transparent_sky: Option<bool>,
+    ) -> Result<Viewer, JsValue> {
+        check_backend(gl)?;
+        let scene = Scene::new(&manifest, &eager).map_err(err)?;
+        Self::open(canvas, scene, None, gl, transparent_sky.unwrap_or(false)).await
+    }
+
+    pub async fn create_prepared(
+        canvas: web_sys::HtmlCanvasElement,
+        eager: EagerReceiver,
+        gl: bool,
+        transparent_sky: Option<bool>,
+    ) -> Result<Viewer, JsValue> {
+        check_backend(gl)?;
+        let (scene, assets) = eager.finish()?;
+        Self::open(canvas, scene, Some(assets), gl, transparent_sky.unwrap_or(false)).await
+    }
+
     pub fn bind_canvas(&mut self, canvas: web_sys::HtmlCanvasElement) -> Result<(), JsValue> {
         if self.gl {
             return Err(err("WebGL 2 cannot move between canvas contexts."));

@@ -1,6 +1,8 @@
 //! Intersection with the eager terrain and water geometry, independent of detail LOD.
 use glam::DVec3;
 
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) mod prepared;
 mod walk;
 pub(crate) use walk::StepEdge;
 

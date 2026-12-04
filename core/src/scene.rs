@@ -11,6 +11,9 @@ use std::{collections::{BTreeMap, HashSet}, sync::RwLock};
 
 #[path="scene_prepared.rs"]
 pub(crate) mod prepared;
+#[cfg(any(target_arch = "wasm32", test))]
+#[path = "scene_eager.rs"]
+pub(crate) mod eager;
 const SECTION_LIMIT: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone, Deserialize)]
@@ -407,6 +410,18 @@ pub struct EntityHit {
     pub distance: f32,
 }
 
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+struct DryFace {
+    positions: [[f32; 3]; 3],
+    group: u32,
+}
+
+struct EagerSupport {
+    building_ranges: Vec<Option<[f32; 2]>>,
+    dry: Vec<DryFace>,
+}
+
 pub struct Scene {
     pub manifest: Manifest,
     eager: Section,
@@ -419,6 +434,7 @@ pub struct Scene {
     roofs: RwLock<BTreeMap<u16, Option<Vec3>>>,
     terrain: Terrain,
     prepared_support: BTreeMap<usize, Vec<[[f32; 3]; 3]>>,
+    eager_support: Option<EagerSupport>,
 }
 #[derive(Default)]
 pub struct Geometry {
@@ -713,6 +729,7 @@ impl Scene {
             roofs: RwLock::default(),
             terrain: Terrain::default(),
             prepared_support: BTreeMap::new(),
+            eager_support: None,
         };
         s.validate(&s.eager, true)?;
         // The eager terrain and water remain the same while buildings are
@@ -779,6 +796,7 @@ impl Scene {
         Ok(())
     }
     pub fn add(&mut self, id: usize, b: &[u8]) -> Result<()> {
+        ensure!(self.eager_support.is_none(), "prepared viewers accept detail from their Worker");
         ensure!(self.has_palette(), "load palette before detail");
         if self.sections.contains_key(&id) {
             return Ok(());
@@ -964,7 +982,11 @@ impl Scene {
     /// Route-only support faces, including loaded bridge decks without
     /// changing the eager camera terrain, height datum or pack contract.
     pub(crate) fn overlay_walk_surface(&self, b: [f64; 4], tiles: &[usize]) -> Terrain {
-        Terrain::from_walk_source(std::iter::once((&self.eager, true))
+        let prepared_eager = self.eager_support.iter().flat_map(|v| &v.dry)
+            .filter(|t| (0..2).all(|axis| t.positions.iter().any(|p| f64::from(p[axis]) >= b[axis])
+                && t.positions.iter().any(|p| f64::from(p[axis]) <= b[axis+2])))
+            .map(|t| (t.positions,t.group));
+        Terrain::from_walk_source(prepared_eager.chain(std::iter::once((&self.eager, true))
             .chain(tiles.iter().filter_map(|i| self.sections.get(i).map(|s| (s, false))))
             .flat_map(|(section, eager)| section.instances.iter().enumerate().filter_map(move |(id, i)| {
                 // Only faces of the same eager instance can sew a backed
@@ -986,7 +1008,7 @@ impl Scene {
             })).chain(tiles.iter().filter_map(|id| self.prepared_support.get(id)).flatten().copied()
                 .filter(|t| (0..2).all(|axis| t.iter().any(|p| p[axis] as f64 >= b[axis])
                            && t.iter().any(|p| p[axis] as f64 <= b[axis+2])))
-                .map(|t| (t,0))))
+                .map(|t| (t,0)))))
     }
 
     pub(crate) fn overlay_origin(&self) -> Result<[f64; 2]> {
@@ -996,6 +1018,9 @@ impl Scene {
     }
 
     pub(crate) fn overlay_building_range(&self, building: u16) -> Option<(f32, f32)> {
+        if let Some(eager) = &self.eager_support {
+            return eager.building_ranges.get(building as usize).copied().flatten().map(|[a,b]| (a,b));
+        }
         let instance = self.eager.instances.iter().find(|v| v.coarse && !v.context && v.building == building)?;
         let mesh = self.eager.meshes.get(instance.mesh.checked_sub(self.manifest.palette.count)?)?;
         let height = mesh.verts.iter()
@@ -1434,6 +1459,7 @@ mod visibility_tests {
             roofs: RwLock::default(),
             terrain: Terrain::default(),
             prepared_support: BTreeMap::new(),
+            eager_support: None,
         }
     }
 

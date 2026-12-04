@@ -8,10 +8,16 @@ pub struct DetailBaker {
 #[wasm_bindgen]
 impl DetailBaker {
     #[wasm_bindgen(constructor)]
-    pub fn new(raw: &str, eager: &[u8], palette: &[u8]) -> Result<DetailBaker, JsValue> {
+    pub fn new(raw: &str, eager: &[u8], palette: Option<Vec<u8>>) -> Result<DetailBaker, JsValue> {
         let mut scene = Scene::new(raw, eager).map_err(err)?;
-        scene.set_palette(palette).map_err(err)?;
+        if let Some(palette) = palette { scene.set_palette(&palette).map_err(err)?; }
         Ok(Self { scene })
+    }
+    pub fn set_palette(&mut self, palette: &[u8]) -> Result<(), JsValue> {
+        self.scene.set_palette(palette).map_err(err)
+    }
+    pub fn prepare_eager(&self) -> Result<super::eager_bridge::PreparedEager, JsValue> {
+        Ok(super::eager_bridge::PreparedEager(self.scene.prepare_eager().map_err(err)?))
     }
     pub fn bake(&mut self, id: u32, decoded: &[u8]) -> Result<PreparedDetail, JsValue> {
         Ok(PreparedDetail {

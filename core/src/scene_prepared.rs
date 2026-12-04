@@ -51,7 +51,7 @@ mod wire {
         crowns: Option<(Vec3, Vec3)>,
         bases: Option<(f32, f32)>,
         legacy: usize,
-        roofs: Vec<(u16, Option<Vec3>)>,
+        pub(crate) roofs: Vec<(u16, Option<Vec3>)>,
     }
 
     #[repr(C)]
@@ -69,6 +69,44 @@ mod wire {
     pub(crate) struct Packet {
         pub header: Header,
         pub fields: [Vec<u8>; 5],
+    }
+    impl Packet {
+        pub(crate) fn from_geometry(
+            g: &Geometry,
+            roofs: Vec<(u16, Option<Vec3>)>,
+            support: &[[[f32; 3]; 3]],
+        ) -> Self {
+            let p: Vec<_> = g
+                .pick
+                .iter()
+                .map(|s| PickWire {
+                    building: s.building,
+                    room: s.room,
+                    start: s.indexes.start as u32,
+                    end: s.indexes.end as u32,
+                    lo: s.min.to_array(),
+                    hi: s.max.to_array(),
+                    base: s.base_z.unwrap_or(f32::NAN),
+                    coarse: s.coarse as u32,
+                })
+                .collect();
+            let fields = [
+                bytemuck::cast_slice(&g.v).to_vec(),
+                bytemuck::cast_slice(&g.i).to_vec(),
+                bytemuck::cast_slice(&g.crowns).to_vec(),
+                bytemuck::cast_slice(&p).to_vec(),
+                bytemuck::cast_slice(support).to_vec(),
+            ];
+            let header = Header {
+                lengths: fields.each_ref().map(Vec::len),
+                bounds: g.bounds,
+                crowns: g.crown_bounds,
+                bases: g.building_bases,
+                legacy: g.legacy_foliage_bytes,
+                roofs,
+            };
+            Self { header, fields }
+        }
     }
     impl Scene {
         pub(crate) fn packet(&mut self, id: usize, bytes: &[u8]) -> Result<Packet> {
@@ -100,36 +138,7 @@ mod wire {
                     }
                 }
             }
-            let p: Vec<_> = g
-                .pick
-                .iter()
-                .map(|s| PickWire {
-                    building: s.building,
-                    room: s.room,
-                    start: s.indexes.start as u32,
-                    end: s.indexes.end as u32,
-                    lo: s.min.to_array(),
-                    hi: s.max.to_array(),
-                    base: s.base_z.unwrap_or(f32::NAN),
-                    coarse: s.coarse as u32,
-                })
-                .collect();
-            let fields = [
-                bytemuck::cast_slice(&g.v).to_vec(),
-                bytemuck::cast_slice(&g.i).to_vec(),
-                bytemuck::cast_slice(&g.crowns).to_vec(),
-                bytemuck::cast_slice(&p).to_vec(),
-                bytemuck::cast_slice(&support).to_vec(),
-            ];
-            let header = Header {
-                lengths: fields.each_ref().map(Vec::len),
-                bounds: g.bounds,
-                crowns: g.crown_bounds,
-                bases: g.building_bases,
-                legacy: g.legacy_foliage_bytes,
-                roofs,
-            };
-            Ok(Packet { header, fields })
+            Ok(Packet::from_geometry(&g, roofs, &support))
         }
         pub(crate) fn commit_packet(
             &mut self,
@@ -173,6 +182,16 @@ mod wire {
         std::mem::size_of::<PickWire>(),
         36,
     ];
+    // The caller validates alignment of the *length*. Bindgen may still pass
+    // an address with byte alignment, so do not transmute its allocation.
+    pub(crate) fn append<T: Pod>(dst: &mut Vec<T>, b: &[u8]) {
+        if let Ok(data) = bytemuck::try_cast_slice(b) {
+            dst.extend_from_slice(data)
+        } else {
+            dst.extend(b.chunks_exact(std::mem::size_of::<T>()).map(bytemuck::pod_read_unaligned::<T>))
+        }
+    }
+
     impl Receiving {
         pub fn new(h: Header) -> Result<Self> {
             // Only our compiled Worker produces this header. Reject an accidental ABI mix before allocating.
@@ -211,17 +230,6 @@ mod wire {
                     && bytes.len() <= self.header.lengths[kind] - offset,
                 "invalid prepared upload slice"
             );
-            // Bindgen may pass a byte pointer with alignment 1; never transmute its allocation.
-            fn append<T: Pod>(dst: &mut Vec<T>, b: &[u8]) {
-                if let Ok(data) = bytemuck::try_cast_slice(b) {
-                    dst.extend_from_slice(data)
-                } else {
-                    dst.extend(
-                        b.chunks_exact(std::mem::size_of::<T>())
-                            .map(bytemuck::pod_read_unaligned::<T>),
-                    )
-                }
-            }
             match kind {
                 0 => append(&mut self.geometry.v, bytes),
                 1 => append(&mut self.geometry.i, bytes),
