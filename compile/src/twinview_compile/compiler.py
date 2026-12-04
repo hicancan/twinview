@@ -15,7 +15,9 @@ from .courtyard import courtyard_surfaces
 from .forecourt import layout as forecourt_layout
 from .gateways import layout as gateway_layout
 from .glazing import partition_glass
-from .ground import lake_relief, surfaces, tiles
+from .ground import TILE_M, lake_relief, surfaces, tiles
+from .road_profiles import append_road_tiles, plan_roads
+from .paving import build_paving
 from .materials import resolve_wall_tones
 from .planting import plant
 from .room_windows import WindowRooms
@@ -164,9 +166,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
                   for bid, g in grammars.items() if 'courtyard_planting' in g]
     forecourt_path = landscape / 'forecourts.json'
     plaza_entries = load_json(forecourt_path) if forecourt_path.exists() else []
-    forecourt_details = []
-    forecourts, front_beds = forecourt_layout(
-        layers, local, plaza_entries, rules, detail_faces=forecourt_details)
+    forecourts, front_beds = forecourt_layout(layers, local, plaza_entries, rules)
     residence_yards = landscape / 'residence-yards.json'
     residence_beds = []
     if residence_yards.exists():
@@ -250,10 +250,16 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     palette_count = len(palette.meshes)
 
     # 4. eager: ground tiles and every building's coarse mass
-    ground = surfaces(layers, local, rules, area, terrain=terrain) + list(courtyard_surfaces(courtyards, rules)) + forecourts + landscape_parts
+    roads = plan_roads(layers, local, rules, area)
+    paving = build_paving(layers, local, rules, area, plaza_entries, carriageway=roads.carriageway)
+    roads.exclude_walk(paving.footprint)
+    ground = surfaces(layers, local, rules, area, terrain=terrain, separate_owners=True)
+    ground += list(courtyard_surfaces(courtyards, rules)) + landscape_parts
     linework = {(material,z) for material,_,z in landscape_parts if material != 'asphalt'}
     soup = tiles(ground, area.bounds, relief=() if terrain.active else lake_relief(layers, local, rules),
-                 linework=linework, terrain=terrain if terrain.active else None, water=water_surfaces)
+                 linework=linework, terrain=terrain if terrain.active else None, water=water_surfaces,
+                 exact_paving=paving, road_footprint=roads.footprint)
+    append_road_tiles(soup,roads.tiled(terrain, TILE_M))
     for (i, j), by_material in sorted(soup.items()):
         corner = (i * 256., j * 256., 0.)
         for material, part in sorted(by_material.items()):
@@ -318,7 +324,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     def chunk_at(x, y):
         key = (math.floor(x / CHUNK_M), math.floor(y / CHUNK_M))
         return chunks.setdefault(key, {'section': Section(), 'buildings': set()})
-    for groups in (tiled_faces(sports.faces + flower_faces + forecourt_details, CHUNK_M,
+    for groups in (tiled_faces(sports.faces + flower_faces, CHUNK_M,
                                 terrain if terrain.active else None), exterior.faces):
         for (i,j), parts in sorted(groups.items()):
             cx,cy=(i+.5)*CHUNK_M,(j+.5)*CHUNK_M

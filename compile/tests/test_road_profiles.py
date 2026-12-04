@@ -69,3 +69,53 @@ def test_construction_overrides_are_explicit_and_no_untagged_extra_sidewalk():
     assert model.footprint.area==pytest.approx(300)
     assert model.surface_offset(0,0)==pytest.approx(.03)
     with pytest.raises(ValueError,match="invalid road"): plan([way([(0,0),(5,0)],width_m=float('nan'))])
+
+
+def test_compiler_emits_single_realized_road_instead_of_a_parallel_coat(tmp_path):
+    """Read packed triangles and check support and ownership at ordinary points."""
+    import json
+    import numpy as np
+    from shapely.geometry import Point, Polygon
+    from twinview_compile.compiler import compile_scene
+    from twinview_compile.pack import load_pack, read_packed_section
+    root=tmp_path/'source'
+    (root/'landscape').mkdir(parents=True)
+    (root/'vocabulary').mkdir()
+    (root/'vocabulary'/'components.json').write_text('{}')
+    (root/'vocabulary'/'materials.json').write_text(json.dumps({
+        mat:{'base_color':'#556655','metallic':0,'roughness':.8,'pattern':{'kind':'flat'}}
+        for mat in ('grass','road','walk')}))
+    (root/'landscape'/'trees.geojson').write_text('{"type":"FeatureCollection","features":[]}')
+    (root/'landscape'/'ground.json').write_text(json.dumps({
+        **SRC,'order':['campuses','ways'],'layers':{'campuses':'grass'}}))
+    area=box(-20,-10,20,10)
+    layers={k:[] for k in ('greens','buildings','entrances','rooms','floor_plates','cores',
+                             'waters','sports','surfaces','context_buildings','landscape_exclusions')}
+    layers.update(campuses=[feat(area,'campus')], ways=[way([(-16,0),(16,0)])])
+    out=tmp_path/'pack'
+    compile_scene(source=root,out=out,layers=layers,forms=[],origin=[0,0],crs='EPSG:32650',
+                  local=lambda x:x,to_wgs=lambda x,y:(x,y),site_margin_m=0,labels=False)
+    m,blob=load_pack(out)
+    meshes,vs,ix,instances=read_packed_section(blob,m['eager'])
+    mat_names=[x['id'] for x in m['materials']]
+    pts=[(-2.2,1.3),(-2.3,7.2),(9.1,-2.2)]
+    support={key:[] for key in pts}
+    for tx,ty,tz,_,_,_,_,mesh,*_ in instances:
+        off,nv,start,ni,scale,mat,_=meshes[mesh]
+        verts=vs['p'][off:off+nv]*scale+[tx,ty,tz]
+        for tri in ix[start:start+ni].reshape(-1,3):
+            xyz=verts[tri]
+            poly=Polygon(xyz[:,:2])
+            for xy in pts:
+                if not poly.contains(Point(*xy)):
+                    continue
+                z=np.dot(np.linalg.solve(np.column_stack((xyz[:,:2],np.ones(3))),xyz[:,2]),[*xy,1.])
+                support[xy].append((mat_names[mat],z))
+    roads=plan(layers['ways'])
+    for xy,rows in support.items():
+        assert len(rows)==1, rows
+        mat,z=rows[0]
+        assert mat==('road' if abs(xy[1])<5 else 'grass')
+        # Pack quantizes positions in metres at tile-scale; 6 mm is finer
+        # than a curb and includes independent polygon/vertex rounding.
+        assert z==pytest.approx(roads.surface_offset(*xy),abs=.006)

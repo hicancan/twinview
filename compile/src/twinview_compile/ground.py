@@ -15,13 +15,15 @@ TILE_M = 256.
 STEP_M = .02          # each later layer lies this much higher, so nothing fights for the same depth
 
 
-def surfaces(layers: dict, local, rules: dict, area: Polygon, *, terrain=None):
+def surfaces(layers: dict, local, rules: dict, area: Polygon, *, terrain=None, separate_owners=False):
     """[(material, Polygon, z)] in drawing order, clipped to area."""
     out = []
     depressed = set(rules.get('lake_relief', {}))
     for z_index, name in enumerate(rules['order']):
         z = z_index * STEP_M
         if name == 'ways':
+            if separate_owners:
+                continue
             by_material = {}
             for f in layers['ways']:
                 rule = rules['ways'].get(f['properties']['kind'])
@@ -43,7 +45,7 @@ def surfaces(layers: dict, local, rules: dict, area: Polygon, *, terrain=None):
             g = local(shape(f['geometry']))
             if g.intersects(area):
                 out += [(material, piece, z) for piece in polygons(g.intersection(area))]
-    out.extend(surface_details(layers, local, rules.get('landmark_detail'), area))
+    out.extend(surface_details(layers, local, rules.get('landmark_detail'), area, exclude_paving=separate_owners))
     return out
 
 

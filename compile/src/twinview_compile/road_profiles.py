@@ -6,14 +6,16 @@ It is not a second elevation datum, a surveyed grade, or a routing graph.
 """
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from math import hypot, isfinite
 
-from shapely import STRtree, get_parts, line_merge, prepare, union_all
+from shapely import STRtree, constrained_delaunay_triangles, coverage_simplify, get_parts, line_merge, prepare, union_all
 from shapely.geometry import GeometryCollection, LineString, Point, box, shape
 from shapely.ops import polygonize, substring
 
 from .mesh import Part, flat
+from .terrain import DrapedPart
 
 
 def _polygons(geometry):
@@ -60,6 +62,19 @@ class _Band:
     rails: tuple
 
 
+def _cap_stations(line, radius):
+    """Retain the stations where the zero-lift rim reaches the full crown."""
+    if line.is_ring:
+        return line
+    cap=min(radius,line.length/2.)
+    cuts=sorted({0.,cap,line.length-cap,line.length})
+    pts=[]
+    for a,b in zip(cuts,cuts[1:]):
+        pp=list(substring(line,a,b).coords)
+        pts.extend(pp if not pts else pp[1:])
+    return LineString(pts)
+
+
 def _extend(line, delta):
     """Continue both centreline ends through a flat cap or a local junction.
 
@@ -68,15 +83,7 @@ def _extend(line, delta):
     """
     if line.is_ring:
         return line
-    # Add the two cap-to-crown transitions even for an otherwise perfectly
-    # straight two-vertex street. Both terminal faces have zero edge lift.
-    cap = min(delta/1.1, line.length/2.)
-    cuts = sorted({0., cap, line.length-cap, line.length})
-    pts = []
-    for a,b in zip(cuts,cuts[1:]):
-        seg = substring(line,a,b)
-        pp = list(seg.coords)
-        pts.extend(pp if not pts else pp[1:])
+    pts = list(_cap_stations(line, delta/1.1).coords)
     def outer(a,b):
         dx,dy = a[0]-b[0],a[1]-b[1]
         d = hypot(dx,dy)
@@ -111,6 +118,7 @@ class RoadLayout:
         self._rims = rim
         self._rim_tree = STRtree(rim)
         self._sample_cache = {}
+        self._triangles = None
 
     def exclude_walk(self, physical_paving):
         if physical_paving is not None and not physical_paving.is_empty:
@@ -120,8 +128,8 @@ class RoadLayout:
             self._refresh()
         return self
 
-    def surface_offset(self, x, y):
-        """Additional height above dry terrain, with zero lift on exterior edges.
+    def _design_offset(self, x, y):
+        """Additional design height, with zero lift on exterior edges.
 
         The maximum of intersecting camber profiles produces continuous shared
         junctions. Limit it near a clipped edge to prevent a new vertical lip.
@@ -143,43 +151,141 @@ class RoadLayout:
         return v
 
     def _pieces(self):
-        # Per component: a noded medial breakline prevents the two eaves of
-        # a long straight ribbon from being triangulated as one flat quad.
+        # Node every mask, shoulder transition and median *together*. A lower
+        # class crossing can insert a vertex in the edge of a major road. If
+        # the materials were triangulated independently it would be a T seam.
+        domains = [b.domain for b in self.bands]
+        tree = STRtree(domains)
+        lines = [p.boundary for d in domains for p in _polygons(d)]
         for band in self.bands:
-            rail_tree = STRtree(band.rails)
-            for border in _polygons(band.domain):
-                hits = rail_tree.query(border,predicate='intersects')
-                if not len(hits) or not band.profile.crossfall:
-                    yield band.profile.material,border
+            if not band.profile.crossfall:
+                continue
+            rails = STRtree(band.rails)
+            for poly in _polygons(band.domain):
+                for i in sorted(rails.query(poly,predicate='intersects')):
+                    lines.extend(_cap_stations(seg, band.profile.width_m*.5)
+                                 for seg in _lines(band.rails[i].intersection(poly)))
+        for p in polygonize(union_all(lines)):
+            if p.area<=1e-8:
+                continue
+            hits = tree.query(p.representative_point(), predicate='within')
+            if len(hits):
+                yield self.bands[min(hits)].profile.material, p
+
+    def _build_surface(self):
+        if self._triangles is not None:
+            return
+        # One realised piecewise-affine relief for both rendering and queries.
+        # The analytic, nonlinear profile is a design control, not a separate
+        # runtime surface: subdivision at a terrain/tile seam can't change it.
+        self._triangles, self._planes = [], []
+        for mat, region in self._pieces():
+            for poly in constrained_delaunay_triangles(region).geoms:
+                if poly.area <= 1e-8:
                     continue
-                lines = [border.boundary]
-                for j in sorted(hits):
-                    lines.extend(_lines(band.rails[j].intersection(border)))
-                parts = polygonize(union_all(lines))
-                for p in parts:
-                    if p.area>1e-8 and border.covers(p.representative_point()):
-                        yield band.profile.material,p
+                a,b,c = poly.exterior.coords[:3]
+                h,k,l = (self._design_offset(*p) for p in (a,b,c))
+                ux,uy = b[0]-a[0],b[1]-a[1]
+                vx,vy = c[0]-a[0],c[1]-a[1]
+                det = ux*vy-vx*uy
+                self._triangles.append(poly)
+                self._planes.append((mat,a[0],a[1],h,((k-h)*vy-(l-h)*uy)/det,
+                                     ((l-h)*ux-(k-h)*vx)/det))
+        self._face_tree = STRtree(self._triangles)
+
+    def surface_offset(self, x, y):
+        """The exact piecewise-linear road lift (m) used by the packed faces."""
+        self._build_surface()
+        pt = Point(x,y)
+        hits = self._face_tree.query(pt,predicate='intersects')
+        if not len(hits):
+            return 0.
+        _,ax,ay,h,sx,sy = self._planes[min(hits)]
+        return h+(x-ax)*sx+(y-ay)*sy
 
     def tiled(self, terrain, cell_m):
         """Tile by the existing grid, split every TIN face before adding crown."""
+        self._build_surface()
         by_cell = {}
-        for mat, region in self._pieces():
+        normals = _RoadNormals(self,terrain)
+        # A Delaunay diagonal is not a physical ridge. Dissolving equal
+        # planes before the DEM split preserves the exact realised profile
+        # while avoiding unnecessary vertices on coincident terrain planes.
+        planes = defaultdict(list)
+        records = {}
+        for tri,record in zip(self._triangles,self._planes,strict=True):
+            mat,ax,ay,h,sx,sy = record
+            k=(mat,round(sx,12),round(sy,12),round(h-ax*sx-ay*sy,9))
+            planes[k].append(tri)
+            records[k]=record
+        flat_patches = ((p,records[k]) for k,tris in planes.items()
+                        for p in ([tris[0]] if len(tris)==1 else
+                            _polygons(union_all(tris).simplify(1e-8,preserve_topology=True))))
+        for region,(mat,ax,ay,h,sx,sy) in flat_patches:
             x0,y0,x1,y1 = region.bounds
             for i in range(int(x0//cell_m),int(x1//cell_m)+1):
                 for j in range(int(y0//cell_m),int(y1//cell_m)+1):
                     cell = box(i*cell_m,j*cell_m,(i+1)*cell_m,(j+1)*cell_m)
-                    for p in _polygons(region.intersection(cell)):
+                    slices = [region] if cell.covers(region) else _polygons(region.intersection(cell))
+                    for p in slices:
                         raw = Part(mat)
                         if terrain is not None and terrain.active:
                             terrain.drape(raw,p)
                         else:
                             flat(raw,p,0.)
                         if len(raw):
-                            dest = by_cell.setdefault((i,j),{}).setdefault(mat,Part(mat))
-                            dest.positions.extend((x,y,z+self.surface_offset(x,y)) for x,y,z in raw.positions)
+                            dest = by_cell.setdefault((i,j),{}).setdefault(mat,DrapedPart(mat,normals))
+                            dest.positions.extend((x,y,z+h+(x-ax)*sx+(y-ay)*sy) for x,y,z in raw.positions)
                             dest.ao.extend(raw.ao)
                             dest.uvs.extend(raw.uvs)
         return by_cell
+
+
+class _RoadNormals:
+    """Weld identical physical points, including points shared by two tiles."""
+    def __init__(self, roads, terrain):
+        self.roads, self.terrain, self.cache = roads,terrain,{}
+
+    def normal(self,x,y):
+        from math import sqrt
+        key=round(x,7),round(y,7)
+        if key not in self.cache:
+            roads=self.roads
+            pt=Point(x,y)
+            hits=roads._face_tree.query(pt,predicate='intersects')
+            if not len(hits):
+                hits=[roads._face_tree.nearest(pt)]
+            sx=sum(roads._planes[i][4] for i in hits)/len(hits)
+            sy=sum(roads._planes[i][5] for i in hits)/len(hits)
+            if self.terrain is not None and self.terrain.active:
+                nx,ny,nz=self.terrain.normal(x,y)
+                sx-=nx/nz
+                sy-=ny/nz
+            d=sqrt(1.+sx*sx+sy*sy)
+            self.cache[key]=(-sx/d,-sy/d,1./d)
+        return self.cache[key]
+
+
+class _JoinedParts:
+    """Retain the existing ground normals and the road crown normals in one draw."""
+    def __init__(self, a, b):
+        self.material, self.parts = a.material, (a,b)
+
+    def __len__(self):
+        return sum(map(len,self.parts))
+
+    def arrays(self):
+        import numpy as np
+        return tuple(np.concatenate(both, axis=0)
+                     for both in zip(*(part.arrays() for part in self.parts),strict=True))
+
+
+def append_road_tiles(ground, road_tiles):
+    for key, mats in road_tiles.items():
+        dest=ground.setdefault(key,{})
+        for mat, part in mats.items():
+            dest[mat] = _JoinedParts(dest[mat],part) if mat in dest else part
+
 
 
 def plan_roads(layers, local, rules, area):
@@ -223,4 +329,15 @@ def plan_roads(layers, local, rules, area):
         if not patch.is_empty:
             bands.append(_Band(profile,patch,tuple(_extend(l,radius*1.1) for l in merged)))
             owned = owned.union(patch)
+    tolerance=float(rules.get('road_boundary_tolerance_m',0.))
+    if not isfinite(tolerance) or not 0 <= tolerance <= .20:
+        raise ValueError('road boundary delivery tolerance must be at most 20 cm')
+    if tolerance and bands:
+        # Simplify each *shared* edge once, never each material independently.
+        # Reapply hard excludes after generalisation so a removed vertex cannot
+        # put a ribbon back under an occupied footprint or over mapped water.
+        geoms=[union_all(list(_polygons(b.domain))) for b in bands]
+        reduced=coverage_simplify(geoms,tolerance,simplify_boundary=True)
+        for band,geom in zip(bands,reduced,strict=True):
+            band.domain=geom.intersection(permitted)
     return RoadLayout(bands,supports,obstacles)
