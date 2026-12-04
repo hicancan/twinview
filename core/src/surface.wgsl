@@ -8,6 +8,21 @@ struct Palette {entries:array<Material,64>}
 @group(0) @binding(5) var lamp_field:texture_2d<f32>;
 @group(0) @binding(6) var lamp_sampler:sampler;
 @group(0) @binding(7) var entity_flags:texture_2d<u32>;
+@group(0) @binding(8) var ground_bake:texture_2d<f32>;
+fn ground_ambient(p:vec3<f32>, normal_up:f32)->f32 {
+    if frame.ground_bake_grade.z<.5 || normal_up<=.55 {return 1.;}
+    let uv=(p.xy-frame.ground_bake_mapping.xy)*frame.ground_bake_mapping.zw;
+    if any(uv<=vec2<f32>(0.)) || any(uv>=vec2<f32>(1.)) {return 1.;}
+    let baked=textureSampleLevel(ground_bake,lamp_sampler,uv,0.).rg;
+    let receiver_z=frame.ground_bake_grade.x+baked.g*frame.ground_bake_grade.y;
+    let cells=vec2<f32>(textureDimensions(ground_bake));
+    let edge=min(uv,vec2<f32>(1.)-uv)*cells;
+    let padding=smoothstep(0.,2.,min(edge.x,edge.y));
+    let near_grade=1.-smoothstep(.45,1.5,abs(p.z-receiver_z));
+    let weight=padding*near_grade*smoothstep(.55,.85,normal_up);
+    // A baked sky mask attenuates diffuse ambient; the direct cascades stay live.
+    return 1.-.65*(1.-baked.r)*weight;
+}
 fn flags_at(key:u32)->vec4<u32> {return textureLoad(entity_flags,vec2<i32>(i32(key&255u),i32(key>>8u)),0);}
 fn lamps_on(h:f32)->f32 { return 1.-smoothstep(-.105,.022,h); }
 fn road_lamp(p:vec2<f32>, normal:f32, h:f32)->f32 {
@@ -185,7 +200,7 @@ fn room_appearance(base:vec3<f32>,code:f32,emission:f32,day:f32)->vec3<f32> {
  // crisp solar contrast, and enough night visibility to read ground and silhouettes.
  let hemi=mix(vec3<f32>(0.145,0.131,0.120),vec3<f32>(0.34,0.40,0.51),n.z*0.5+0.5);
  let evening=day*(1.0-smoothstep(0.0,0.25,frame.sun.z));
- let ambient=base*hemi*ao*mix(vec3<f32>(0.19,0.235,0.35),vec3<f32>(1.0),day)*mix(vec3<f32>(1.),vec3<f32>(0.85,0.64,0.52),evening);
+ let ambient=base*hemi*ao*ground_ambient(i.p,n.z)*mix(vec3<f32>(0.19,0.235,0.35),vec3<f32>(1.0),day)*mix(vec3<f32>(1.),vec3<f32>(0.85,0.64,0.52),evening);
  var color=ambient+(diff+min(spec,vec3<f32>(10.0)))*irradiance*nl*shadow;
  if kind==10u {
    // Aggregate leaf transmission lightens the canopy on its sun-facing rim.
@@ -238,7 +253,7 @@ fn room_appearance(base:vec3<f32>,code:f32,emission:f32,day:f32)->vec3<f32> {
     let diffuse=clamp(dot(n,frame.sun.xyz),0.,1.);
     let ambient=mix(vec3<f32>(.025,.03,.058),vec3<f32>(.255,.30,.36),day);
     let visibility=cast_shadow(i.p,n,frame.sun.z);
-    let surface=room_appearance(base*(ambient+solar_tint(frame.sun.z)*diffuse*day*.78*visibility)*(.46+.54*i.ao)+moon_fill(base,n,frame.sun.xyz,i.ao),i.features.x,m.extra.y,day);
+    let surface=room_appearance(base*(ambient*ground_ambient(i.p,n.z)+solar_tint(frame.sun.z)*diffuse*day*.78*visibility)*(.46+.54*i.ao)+moon_fill(base,n,frame.sun.xyz,i.ao),i.features.x,m.extra.y,day);
     let bulb=select(vec3<f32>(0.),lamps_on(frame.sun.z)*vec3<f32>(5.7,2.8,.82),i.features.x>20.);
     let lit=building_fade(surface+bulb,i.features.y,day,visibility);
     return vec4<f32>(sqrt(max(lit,vec3<f32>(0.))/(1.+max(lit,vec3<f32>(0.)))),1.);

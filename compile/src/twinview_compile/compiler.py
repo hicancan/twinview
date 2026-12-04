@@ -39,7 +39,8 @@ def resolve(slots: dict, wall: str):
 
 def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
                   terrain_builder=None, indoor_anchors=None, storey_resolver=None,
-                  site_margin_m=250., label_parts=False, world_report=None, labels=True, door_approaches=None):
+                  site_margin_m=250., label_parts=False, world_report=None, labels=True, door_approaches=None,
+                  baked_ground_light=False):
     """Compile a scene from supplied author features and grammar directories.
 
     `local` converts geometry to local metres; `to_wgs` converts absolute
@@ -406,6 +407,12 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         frame, leaf = material_ids[door_style['frame']], material_ids[door_style['leaf']]
         manifest['doors'] = {'format': doors.FORMAT, 'materials': {'frame': frame, 'leaf': leaf},
                              'apertures': apertures}
+    if baked_ground_light:
+        from .baked_light import bake_ground
+        solids = ((polygon, base_z[bid] + top)
+                  for bid, entries in masses.items() if bid in base_z
+                  for polygon, _, top in entries)
+        manifest['baked_ground_light'] = bake_ground(campus.bounds, solids, terrain.ground)
     if terrain.active:
         manifest['vertical_datum'] = terrain.datum
     if labels:

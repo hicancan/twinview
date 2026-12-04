@@ -140,3 +140,26 @@ association use canonical manifest indices. Native headless runs accept a
 camera, ISO time and PNG output; the benchmark records first frame, transfer,
 average/P95 frame time and drawing work separately. The compiler does not
 specify renderer materials beyond the material inputs defined above.
+
+### Optional baked ground lighting
+
+`baked_ground_light` is an optional immutable ambient sky-visibility field.
+Older manifests omit it and render as before. It derives from the compiler's
+authored terrain and building-form solids, not from imagery. It is not a player
+collision surface and does not replace the time-varying direct-sun cascades.
+
+- `format`: `twin-ground-sky/1`.
+- `size`: integer `[width,height]` in `1..128` per dimension.
+- `bounds_m`: local `[west,south,east,north]` in metres, taken at raster
+  edges. Texels are sampled at cell centers. Rows run south to north and
+  columns west to east.
+- `grade_m`: receiver elevation `[min,max]` in the same local datum.
+- `rg8_hex`: exactly `4*width*height` lowercase hexadecimal characters.
+  Each texel has two interleaved unsigned normalized bytes: diffuse
+  sky visibility (255 = unobstructed) and receiver grade (0 = min, 255 = max).
+  Constant receiver grade encodes as 0.
+
+Runtime interpolates both channels and feathers at the boundary, near-ground
+height and upward normal. Far from the ground (for example on roofs) the field
+is neutral. The maximum real texture is 32,768 bytes and the uncompressed
+hex payload is at most 65,536 bytes, excluding fixed descriptor overhead.

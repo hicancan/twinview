@@ -3,6 +3,7 @@ use crate::{
     look::{Crown, CrownShape, GeometryBudget, WaterPlane},
     terrain::Terrain,
 };
+pub use crate::baked_light::BakedGroundLight;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
@@ -86,6 +87,7 @@ pub struct Chunk {
 }
 #[derive(Deserialize)]
 pub struct Manifest {
+    pub baked_ground_light: Option<BakedGroundLight>,
     pub format: String,
     pub pack: String,
     pub eager: Span,
@@ -104,6 +106,9 @@ impl Manifest {
             self.format == "njupt-twin/2" && self.pack == "twin.pack" && self.materials.len() <= 64,
             "unsupported scene manifest, expected njupt-twin/2"
         );
+        if let Some(bake) = &self.baked_ground_light {
+            bake.validate()?;
+        }
         if let Some(doors) = &self.doors {
             doors.validate(&self.buildings, &self.rooms, self.materials.len())?;
         }
