@@ -1,0 +1,43 @@
+{
+  "method": "Static source inventory, not a render or independent field survey.",
+  "map_revision": "8b750586f836b19cb1b693770b3b9b294c3e9f6c",
+  "twinview_revision": "c86ca37d459a2284a80490164445e8faca81e0b4",
+  "sources_sha256": {
+    "map/layers/places.geojson": "197e2bd6ca9d7d331593da486f32c1f3e41767e2a9a5eef510fa809ec057ac03",
+    "map/layers/entrances.geojson": "a5348dd0700518ba4965798797e6410db5274e2263ae86d1889cc3c63ff7b504",
+    "map/layers/ways.geojson": "b5452f2259654f58fd737b1c218970a181c38389a5c587ac1ff4b6c589d73123",
+    "map/layers/terrain.geojson": "819fbf89166d5f20112499ca382177105b68bbe483e7aad58caed0b4b6b66066",
+    "twin/landscape/trees.geojson": "6d18edfe75b3149104038dcbca4d0096bbcb923f0f9fa4b49f4815344e75bb90",
+    "twin/landscape/planting.json": "77df2308a258bfe52713628b6882d7ec982b20e297a80f9ca8f4dec27abeb326",
+    "twin/landscape/ground-life.json": "be0720004d3bdb43ccebacaed576b1df2a306407548d0324de8e9179e6461a1d",
+    "twin/landscape/site-furniture.json": "dbe090b83616327d5636ddb50b3bbcc232705513d74e853827b3a93c4028ef01",
+    "bindings/terrain/source.json": "c239e2fb2e1dd92b00450d9b7fc3b37020b355a1aa3fad0fa7406c34abad4fe2",
+    "LICENSES.md": "53b0ba32031468fdc200ca97ba155da0965b73314fe0302bc523ba6beb86938c"
+  },
+  "frozen_night_views_sha256": "5a58202ce811b76e544fe279f2caf212eecda85b06961555a6721c7bd4424f37",
+  "south_gate_wgs84": [
+    118.9262688,
+    32.1084656
+  ],
+  "library_west_entrance_wgs84": [
+    118.9265395,
+    32.114067
+  ],
+  "gate_to_library_straight_line_m": 623.37,
+  "dingxin_way_features": 146,
+  "dingxin_way_kind_counts": {
+    "crossing": 3,
+    "path": 72,
+    "pedestrian": 45,
+    "service": 22,
+    "steps": 4
+  },
+  "explicit_tree_points": 0,
+  "procedural_lamp_rules": 3,
+  "terrain_control_count_including_water_and_datum": 228,
+  "terrain_zero_point_wgs84": [
+    118.9258421,
+    32.1157821
+  ],
+  "terrain_zero_egm2008_m": 33.5
+}
