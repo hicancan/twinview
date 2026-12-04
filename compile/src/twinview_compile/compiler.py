@@ -190,14 +190,35 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     inventory = load_json(inventory_path) if inventory_path.exists() else None
     if inventory is not None and inventory.get('type') != 'FeatureCollection':
         raise ValueError('vegetation.geojson must be a FeatureCollection')
-    observed_trees, vegetation_report = vegetation_rows(
-        [] if inventory is None else inventory['features'], layers, local, rules,
-        planting_spec, campus, fixed=[pt for pt, _ in authored_trees],
+    vegetation_features = [] if inventory is None else inventory['features']
+    vegetation_ids = [row['properties']['id'] for row in vegetation_features]
+    if len(set(vegetation_ids)) != len(vegetation_ids):
+        raise ValueError('duplicate vegetation id')
+    ranked = [row for row in vegetation_features if row['properties']['kind'] != 'wood']
+    wooded = [row for row in vegetation_features if row['properties']['kind'] == 'wood']
+    mapped_trees, mapped_report = vegetation_rows(
+        ranked, layers, local, rules, planting_spec, campus,
+        fixed=[pt for pt, _ in authored_trees],
     )
     inferred_trees = plant(layers, local, rules, planting_spec,
-                           campus, fixed=[pt for pt, _ in authored_trees + observed_trees], courtyards=courtyards,
+                           campus, fixed=[pt for pt, _ in authored_trees + mapped_trees], courtyards=courtyards,
                            front_beds=front_beds, residence_beds=residence_beds, woodlands=load_json(woodlands) if woodlands.exists() else [])
+    # Mapped stem/row geometry may refine the old illustrative path. Coarse
+    # forest polygons provide no stem evidence, so preserve the reference-
+    # calibrated palettes and use area sampling only in their gaps.
+    woodland_trees, woodland_report = vegetation_rows(
+        wooded, layers, local, rules, planting_spec, campus,
+        fixed=[pt for pt, _ in authored_trees + mapped_trees + inferred_trees],
+    )
+    vegetation_report = {
+        'mapped_points': mapped_report['mapped_points'],
+        'derived_positions': mapped_report['derived_positions'] + woodland_report['derived_positions'],
+        'held_sources': mapped_report['held_sources'] + woodland_report['held_sources'],
+        'placements': mapped_report['placements'] + woodland_report['placements'],
+        'attribution': mapped_report.get('attribution') or woodland_report.get('attribution', []),
+    }
     inventory_placements = set()
+    observed_trees = mapped_trees + woodland_trees
     for index, (pt, p) in enumerate(authored_trees + observed_trees + inferred_trees):
         params = {'height_m': float(round(p['height_m'])), 'crown_m': float(round(p['crown_m'])), 'seed': int(p.get('seed', 0)) % 3}
         component = f"tree-{p['species']}" + ('-autumn' if p.get('autumn') else '')

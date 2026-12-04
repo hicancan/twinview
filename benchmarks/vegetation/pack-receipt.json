@@ -1,4 +1,6 @@
 {
+  "legacy_foliage_anchor_count": 2454,
+  "legacy_foliage_anchors_retained": 2454,
   "before": {
     "pack_bytes": 4109054,
     "pack_sha256": "07385b02cb22160682e8ea1bac097a5b22f68e2c3a2bf2b616e2ad1d456bac7f",
@@ -12,9 +14,9 @@
     "palette_foliage_entries": 2452
   },
   "after": {
-    "pack_bytes": 4128298,
-    "pack_sha256": "581f1221a74749126469fb316ad4f2cc616e4ab5de188089a1f4b9dc8b46d695",
-    "manifest_bytes": 145921,
+    "pack_bytes": 4129731,
+    "pack_sha256": "0fede5bb4855fea6afda7e07ea8a6ecaed68d4ea06e72bfbe35afab9c3745b5b",
+    "manifest_bytes": 145922,
     "decoded_bytes": 14302016,
     "eager_sha256": "537240e35f15c31938cd9cbb88ad4982db7718239beef7475f19c9dc265ed5f5",
     "eager_bytes": 377199,
@@ -24,20 +26,20 @@
     "palette_foliage_entries": 3578
   },
   "eager_unchanged": true,
-  "attributed_anchor_count": 1444,
-  "packed_attributed_palette_anchors": 1444,
+  "attributed_anchor_count": 1126,
+  "packed_attributed_palette_anchors": 1126,
   "missing_attributed_palette_anchors": 0,
   "by_evidence_kind": {
-    "derived_wood": 1444
+    "derived_wood": 1126
   },
   "by_source": {
-    "osm/way/224896150": 55,
-    "osm/way/224937739": 30,
-    "osm/way/224938414": 1357,
-    "osm/way/225203918": 2
+    "osm/way/224896150": 54,
+    "osm/way/224937739": 3,
+    "osm/way/224938414": 1068,
+    "osm/way/225203918": 1
   },
   "max_anchor_to_source_geometry_m": 0.0,
-  "delta_wire_bytes": 19574,
+  "delta_wire_bytes": 21008,
   "delta_decoded_bytes": 82312,
   "note": "Distances test containment/alignment to mapped geometry, not actual trunk positions or field accuracy."
 }

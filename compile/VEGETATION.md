@@ -36,10 +36,11 @@ The numbers and node above are only a shape example, not campus source data.
 Supported kinds are `tree` (Point), `tree_row` (LineString/MultiLineString),
 and `wood` (Polygon/MultiPolygon). Input OSM wood relations must form complete
 outer/inner rings, and a contradictory sports/playground tag is held with a
-reason. Place fixed legacy tree entries first, then tree points, rows, woods,
-then legacy illustrative roadside/green rules; the campus perimeter and the
-existing road/building/water/sports/paving clearance rules are shared across
-all added candidates. Blocked observations stay in the report, not at a
+reason. Place fixed legacy tree entries first, then mapped tree points and
+rows, then reference-calibrated legacy rows/greens. Place coarse woodland
+samples only in the remaining gaps: an area outline alone is not a reason
+to override a calibrated planting palette. The campus perimeter and existing
+road/building/water/sports/paving clearance rules are shared. Blocked observations stay in the report, not at a
 made-up displaced position.
 
 Only Ginkgo, Cinnamomum and Salix tags select the corresponding tree visual

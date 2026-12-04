@@ -62,13 +62,19 @@ def main():
     p.add_argument('--world-report', type=Path, required=True)
     p.add_argument('--receipt', type=Path, required=True)
     a = p.parse_args()
-    before, _ = pack(a.before)
+    before, old_packed = pack(a.before)
     after, packed = pack(a.after)
     evidence = json.loads(a.world_report.read_text(encoding='utf8'))['vegetation']
     source_rows = evidence['placements']
     missed = [row for row in source_rows if packed[(*row['local_xy_m'],True)] == 0]
     mismatched = [row for row in source_rows if row['source_geometry_distance_m'] > .001]
+    old_xy = {(x,y) for x,y,_ in old_packed}
+    new_xy = {(x,y) for x,y,_ in packed}
+    lost = old_xy - new_xy
+    wood_only = all(row['rule'] == 'derived_wood' for row in source_rows)
     receipt = {
+        'legacy_foliage_anchor_count': len(old_xy),
+        'legacy_foliage_anchors_retained': len(old_xy) - len(lost),
         'before': before, 'after': after, 'eager_unchanged': before['eager_geometry_sha256'] == after['eager_geometry_sha256'],
         'attributed_anchor_count': len(source_rows),
         'packed_attributed_palette_anchors': len(source_rows) - len(missed),
@@ -81,7 +87,7 @@ def main():
         'note': 'Distances test containment/alignment to mapped geometry, not actual trunk positions or field accuracy.',
     }
     a.receipt.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + '\n', encoding='utf8')
-    if missed or mismatched or not receipt['eager_unchanged']:
+    if missed or mismatched or not receipt['eager_unchanged'] or (wood_only and lost):
         raise SystemExit('vegetation pack evidence check failed')
 
 
