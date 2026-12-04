@@ -1,6 +1,11 @@
-# Xianlin streets and light: candidate evidence
+# Xianlin streets and light: original comparison evidence
 
-Compare Twinview baseline `c86ca37d459a2284a80490164445e8faca81e0b4` and
+These archived measurements predate rebasing onto the camera and streaming engine.
+Do not use their timings as measurements of the rebased branch. The merge
+candidate excludes the proposed street-furniture pipeline and its assets;
+it keeps the pinned map’s pre-existing fixtures unchanged.
+
+The original comparison used Twinview baseline `c86ca37d459a2284a80490164445e8faca81e0b4` and
 runtime `3eed54e8b6748c0dd7dff871f324b9514767c4ce` using map revision
 `8b750586f836b19cb1b693770b3b9b294c3e9f6c`. The later documentation and
 ground-camera example do not change this runtime or compiled pack.
@@ -20,7 +25,6 @@ view, not evidence of continuous walking or a GPS survey.
 | Scope | Independently verified evidence | Not claimed |
 | --- | --- | --- |
 | Vegetation | 2,454 existing foliage anchors retained, 1,126 additional OSM woodland-derived shared-palette crowns; all actual serialized new anchors in their source polygons. | Individual row/tree positions, species, survey error. |
-| Furniture | Common schema, reusable palette instance records, actual zero qualifying mapped objects in the audited OSM tile, unchanged actual empty-layer pack. Synthetic five-class fixture only. | Real installed positions or GPU draw instancing of furniture. |
 | Sun and sky | Eight JPL/PROJ cases, max angular residual 0.00716°; exact matched fixed renders, unchanged contrast and late-night luma gates. | Measured weather, matched exposure, aerial silhouette survey. |
 | Ground bake | 18,432 B RG8 opt-in bake; same runtime/geometry, 135,455 changed daytime pixels, exactly zero night difference; direct shadows still track time. | Device budget or static baked sunlight. |
 | Window schedule | Archived published v5 matched pane attribution and on/off control: 219 rooms joined, 42,735 B portable intervals, selected lit pane contrast 19.30:1 with adjacent pane unchanged. See [window evidence](../../../ROOM-LIGHTS.md). | Actual occupancy, same-match on all candidate/host deployments. |
