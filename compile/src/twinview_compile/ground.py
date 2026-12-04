@@ -225,10 +225,13 @@ def tiles(pieces, bounds, relief=(), linework=(), *, terrain=None, water=(), exa
                 material, z, polygon = patches[index]
                 geom = polygon.intersection(cell)
                 exact = index >= exact_start
-                if (not exact and cell_mask is not None and material != 'water'
-                        and (material, z) not in linework):
+                cut = (not exact and cell_mask is not None and material != 'water'
+                       and (material, z) not in linework and geom.intersects(cell_mask))
+                if cut:
                     geom = geom.difference(cell_mask)
-                faces = _polygons(geom) if exact else polygons(geom,threshold(material,z))
+                # Even a small remaining island is a physical support. The old
+                # display-detail threshold must not punch a new hole beside a kerb.
+                faces = _polygons(geom) if exact or cut else polygons(geom,threshold(material,z))
                 for piece in faces:
                     if terrain is not None and material != 'water':
                         if material not in patch_parts:
