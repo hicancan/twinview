@@ -1,0 +1,86 @@
+"""Real seams, CRS checks and planar coverage; no external map or DEM required."""
+import hashlib
+import json
+
+import numpy as np
+import pytest
+from shapely import union_all
+from shapely.geometry import box, Point, Polygon
+
+from twinview_compile.ground import tiles
+from twinview_compile.regional_terrain import Field, context_meshes, extend
+from twinview_compile.terrain import Terrain, Water
+
+
+def source(tmp_path, **kwargs):
+    axis=np.arange(-1024,1025,32)
+    x,y=np.meshgrid(axis,axis)
+    raw=np.rint(200+80*np.sin(x/251.)+35*np.cos(y/95.)).astype('<i2').tobytes()
+    (tmp_path/'sample.bin').write_bytes(raw)
+    spec={'format':'regional-heightfield/1','size':[len(axis)]*2,'grid_file':'sample.bin',
+          'sha256':hashlib.sha256(raw).hexdigest(),'unit_m':.1,'step_m':32,
+          'origin_xy_m':[-1024,-1024],'core_xyxy_m':[-256,-256,256,256],
+          'tile_m':256,'mesh_tile_m':512,'collar_m':128,'projected_origin_m':[15,66],
+          'horizontal_crs':'test','vertical_crs':'testZ','vertical_origin_m':20.,
+          'lod':[{'through_m':256,'step_m':64},{'through_m':512,'step_m':128},
+                 {'through_m':None,'step_m':256}], 'source':{'product':'synthetic'}}
+    spec.update(kwargs)
+    p=tmp_path/'index.json'; p.write_text(json.dumps(spec))
+    return p
+
+
+def field(p):
+    return Field.load(p,origin_m=[15,66],vertical_origin_m=20.,horizontal_crs='test')
+
+
+def fixture():
+    return Terrain({(-300.,-300.):3.,(-300.,300.):12.,(300.,-300.):6.,(300.,300.):16.,
+                    (-150.,72.):22.,(60.,-110.):-12.,(144.,140.):6.},20.,datum_info={'crs':'testZ'})
+
+
+@pytest.mark.parametrize('change',[
+    {'projected_origin_m':[15,67]}, {'vertical_origin_m':25.}, {'grid_file':'../sample.bin'},
+    {'sha256':'0'*64}, {'size':[65,66]}, {'core_xyxy_m':[-260,-256,256,256]},
+    {'lod':[{'through_m':None,'step_m':96}]}, {'unit_m':0},
+])
+def test_bad_or_ambiguous_grid_fails(tmp_path,change):
+    with pytest.raises(ValueError):
+        field(source(tmp_path,**change))
+
+
+def test_shared_collar_tin_and_lod_seams(tmp_path):
+    t=fixture(); f=field(source(tmp_path))
+    before=[(x,y,t.ground(x,y)) for x in np.arange(-256.,256.5,16) for y in np.arange(-256.,256.5,16)]
+    water=Water(box(-22,-12,18,15),-.25,visible=box(-22,-12,18,15))
+    t.set_water([water])
+    reg=extend(t,f)
+    assert set(reg.tiles.values())=={64,128,256} and t.height(0.,0.)==water.height_m
+    assert max(abs(t.ground(x,y)-z) for x,y,z in before)<1.e-8
+    polys=[g.polygon for g in t.facets]
+    assert abs(sum(p.area for p in polys)-t.domain.area)<1.e-6
+    assert union_all(polys).symmetric_difference(t.domain).area<1.e-6
+    # Check every facet at vertices AND edge midpoints against all incident
+    # facets, including T-junctions along the cut through the original TIN.
+    for face in t.facets:
+        for a,b in zip(face.points,face.points[1:]+face.points[:1]):
+            x,y=(a[0]+b[0])/2,(a[1]+b[1])/2; pt=Point(x,y)
+            hits=t._index.query(pt,predicate='intersects')
+            assert all(abs(t.facets[i].height(x,y)-face.height(x,y))<1.e-8 for i in hits)
+    assert t.ground(768.,768.) == pytest.approx(f.height(768.,768.),abs=1.e-8)
+
+
+def test_fill_is_disjoint_and_keeps_painted_base(tmp_path):
+    t=fixture()
+    f=field(source(tmp_path))
+    extend(t,f)
+    patch=box(-15,-120,87,256)
+    soup=tiles([('grass',patch,0.)],patch.bounds,terrain=t)
+    meshes=list(context_meshes(t,soup,'grass'))
+    filled=[]
+    for _,p in meshes:
+        tris=np.asarray(p.positions).reshape(-1,3,3)
+        filled.extend(Polygon(v[:,:2]) for v in tris)
+    shape=union_all(filled)
+    assert shape.intersection(patch).area<1.e-6
+    assert shape.union(patch).symmetric_difference(t.domain).area<1.e-6
+    assert abs(sum(p.area for p in filled)-shape.area)<1.e-6

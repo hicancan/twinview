@@ -259,6 +259,12 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         for material, part in sorted(by_material.items()):
             eager.instances.append(Instance(palette_count + len(eager.meshes), *corner))
             eager.meshes.append(mesh_from(part, material_ids[material], corner))
+    if region := getattr(terrain, 'region', None):
+        from .regional_terrain import context_meshes
+        land_material = rules['layers']['campuses']
+        for corner, part in context_meshes(terrain, soup, land_material):
+            eager.instances.append(Instance(palette_count + len(eager.meshes), *corner))
+            eager.meshes.append(mesh_from(part, material_ids[land_material], corner))
     facade_cuts = defaultdict(list)
     for bid in building_ids:
         if bid not in masses:
@@ -401,6 +407,8 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
                              'apertures': apertures}
     if terrain.active:
         manifest['vertical_datum'] = terrain.datum
+        if region := getattr(terrain, 'region', None):
+            manifest['regional_terrain'] = region.report()
     if labels:
         inverse = lambda x, y: to_wgs(x + origin[0], y + origin[1])
         manifest['labels'] = build_labels(layers, local=local, to_wgs=inverse,
