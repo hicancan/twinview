@@ -268,8 +268,8 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         corner = (*entry.frame.xy(entry.toe, (entry.left+entry.right)*.5), base)
         eager.instances.append(Instance(palette_count + len(eager.meshes), *corner))
         eager.meshes.append(mesh_from(entry.pieces(base), material_ids[entry.material], corner))
-        if entry.replace_form:
-            replaced[entry.owner].update(form_ids[entry.owner][entry.replace_form])
+        for fid in entry.replace_forms:
+            replaced[entry.owner].update(form_ids[entry.owner][fid])
     facade_cuts = defaultdict(list)
     for bid in building_ids:
         if bid not in masses:

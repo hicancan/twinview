@@ -52,9 +52,9 @@ class ExteriorTransitionsTest(unittest.TestCase):
         np.testing.assert_allclose(b.bounds(geom),[1.,2.,4.,7.],atol=1.e-10)
         mesh=Part('stone'); b.slab(mesh,1,2,0,4,7,.1)
         self.assertAlmostEqual(max(abs(geom.boundary.distance(Point(x,y))) for x,y,z in mesh.positions),0.)
-        self.assertIsNone(example()['example'].replace_form)
+        self.assertEqual(example()['example'].replace_forms,())
         with self.assertRaises(ValueError):
-            example(replace_form='unknown')
+            example(replace_forms=['unknown'])
         with self.assertRaises(ValueError):
             example(inward_bearing_deg=25)
 
@@ -77,6 +77,20 @@ class ExteriorTransitionsTest(unittest.TestCase):
                         {'kind':'elevator'},{'kind':'curb'},{'threshold_form':'missing'},{'nosing_m':.35}]:
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 example(**changes)
+
+    def test_only_the_explicit_stack_is_replaced_not_the_real_canopy(self):
+        from shapely.geometry import box
+        footprint=box(0,-2,2,2)
+        forms={'mass':('hall',footprint), 'cap':('hall',footprint),
+               'overhang':('hall',box(2,-2,3.5,2)), 'portal':('hall',box(4,-3,8,3))}
+        row=dict(id='entrance',building='hall',kind='steps',material='stone',
+                 count=6,rise_m=.16,run_m=.45,landing_m=.8,approach_blend_m=2.,
+                 nosing_m=.01,facing='W',width_form='mass',threshold_form='portal',
+                 replace_forms=['mass','cap'])
+        self.assertEqual(resolve([row],forms)['entrance'].replace_forms,('mass','cap'))
+        for bad in (['cap','cap'],['mass','overhang'],['unknown'],'cap'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                resolve([{**row,'replace_forms':bad}],forms)
 
     def test_cannot_create_support_in_an_occupied_space(self):
         t=Terrain({(-10.,-10.):0.,(-10.,10.):0.,(12.,-10.):2.,(12.,10.):2.})

@@ -73,7 +73,7 @@ class Transition:
     owner: str
     kind: str
     material: str
-    replace_form: str | None  # only an explicit former placeholder is removed from coarse geometry
+    replace_forms: tuple[str,...]  # all explicitly superseded layers, including any mapped cap
     frame: Basis
     left: float
     right: float
@@ -168,11 +168,19 @@ def resolve(rows, forms):
         if ('facing' in s) == ('inward_bearing_deg' in s):
             raise ValueError('supply a facade facing or an inward bearing, not both')
         frame=Basis.for_facing(s.get('facing',s.get('inward_bearing_deg')))
-        for key in ('width_form','threshold_form')+(('replace_form',) if 'replace_form' in s else ()):
+        for key in ('width_form','threshold_form'):
             if s[key] not in forms or forms[s[key]][0]!=owner:
                 raise ValueError(f'{ident}: unknown or unrelated {key}')
+        superseded=s.get('replace_forms',[])
+        if ('replace_form' in s or not isinstance(superseded,list) or len(superseded)>16
+                or not all(isinstance(f,str) for f in superseded) or len(set(superseded))!=len(superseded)):
+            raise ValueError('invalid explicit coarse replacement list')
+        width_mask=forms[s['width_form']][1].buffer(.001)
+        for fid in superseded:
+            if fid not in forms or forms[fid][0]!=owner or not width_mask.covers(forms[fid][1]):
+                raise ValueError(f'{ident}: replacement outside authored footprint: {fid}')
         width=frame.bounds(forms[s['width_form']][1]); end=frame.bounds(forms[s['threshold_form']][1])
-        row=Transition(ident,owner,kind,s['material'],s.get('replace_form'),frame,width[1],width[3],end[0],
+        row=Transition(ident,owner,kind,s['material'],tuple(superseded),frame,width[1],width[3],end[0],
                        count,rise,run,landing,blend,bevel)
         if (not .2<=row.right-row.left<=100. or row.area.area>2500.
                 or any(row.area.intersection(other.area).area>1e-6 for other in result.values())):
