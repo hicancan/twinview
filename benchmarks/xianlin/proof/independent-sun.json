@@ -1,0 +1,67 @@
+{
+  "source": "NASA/JPL Horizons",
+  "source_request": "https://ssd.jpl.nasa.gov/api/horizons.api?format=json&COMMAND=%2710%27&OBJ_DATA=%27NO%27&MAKE_EPHEM=%27YES%27&EPHEM_TYPE=%27OBSERVER%27&CENTER=%27coord%40399%27&COORD_TYPE=%27GEODETIC%27&SITE_COORD=%27118.9258421%2C32.1157821%2C0%27&TLIST=%272461212.35763888899%202461212.40625000000%202461212.66666666651%202461212.97638888890%202461213.12500000000%202461378.50000000000%202461378.66666666651%202461378.87500000000%27&TLIST_TYPE=%27JD%27&TIME_TYPE=%27UT%27&TIME_DIGITS=%27SECONDS%27&QUANTITIES=%274%27&APPARENT=%27AIRLESS%27&CSV_FORMAT=%27YES%27&SKIP_DAYLT=%27NO%27&EXTRA_PREC=%27YES%27",
+  "signature": {
+    "version": "1.2",
+    "source": "NASA/JPL Horizons API"
+  },
+  "center_wgs84": [
+    118.9258421,
+    32.1157821,
+    0
+  ],
+  "altitude_note": "ellipsoidal height=0 km, not the source-map orthometric origin",
+  "rows": [
+    {
+      "utc": "2026-06-20T20:35:00+00:00",
+      "azimuth_true_deg": 58.16035537,
+      "elevation_airless_deg": -5.107098781,
+      "angle_error_deg": 0.0017018176149385896
+    },
+    {
+      "utc": "2026-06-20T21:45:00+00:00",
+      "azimuth_true_deg": 67.33800937,
+      "elevation_airless_deg": 8.068744806,
+      "angle_error_deg": 0.0014830498528528733
+    },
+    {
+      "utc": "2026-06-21T04:00:00+00:00",
+      "azimuth_true_deg": 170.884376767,
+      "elevation_airless_deg": 81.219758235,
+      "angle_error_deg": 0.0016843913445782378
+    },
+    {
+      "utc": "2026-06-21T11:26:00+00:00",
+      "azimuth_true_deg": 300.280474139,
+      "elevation_airless_deg": -3.096536639,
+      "angle_error_deg": 0.003940647189683558
+    },
+    {
+      "utc": "2026-06-21T15:00:00+00:00",
+      "azimuth_true_deg": 342.017405103,
+      "elevation_airless_deg": -32.244305637,
+      "angle_error_deg": 0.003121800487732538
+    },
+    {
+      "utc": "2026-12-04T00:00:00+00:00",
+      "azimuth_true_deg": 126.133034796,
+      "elevation_airless_deg": 12.00279918,
+      "angle_error_deg": 0.003373926048585625
+    },
+    {
+      "utc": "2026-12-04T04:00:00+00:00",
+      "azimuth_true_deg": 181.611033779,
+      "elevation_airless_deg": 35.63749613,
+      "angle_error_deg": 0.005248350080226668
+    },
+    {
+      "utc": "2026-12-04T09:00:00+00:00",
+      "azimuth_true_deg": 244.112893596,
+      "elevation_airless_deg": -0.973174556,
+      "angle_error_deg": 0.007156682234116026
+    }
+  ],
+  "projected_convergence_deg": 1.0241197886964217,
+  "max_angle_error_deg": 0.007156682234116026,
+  "within_solar_lane_0p06_degree_proposal": true
+}

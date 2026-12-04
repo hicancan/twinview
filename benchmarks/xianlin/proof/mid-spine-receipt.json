@@ -1,0 +1,61 @@
+{
+  "camera": {
+    "bytes": 214,
+    "sha256": "b5bdb60a3c3706bcd0726d185fa71ef2f63ef92d6bb9c04c80f7ba3288add7fb"
+  },
+  "role": {
+    "baseline": {
+      "image": {
+        "bytes": 1125704,
+        "sha256": "74ee7362f2e8ee20f3d37dcf63f8fcdab7031d034c8304a364fac04e7a4ff39b"
+      },
+      "peak_rss_kib": 924724,
+      "render": {
+        "adapter": "Vulkan: llvmpipe (LLVM 19.1.7, 256 bits)",
+        "draw_calls": 473,
+        "first_eager_ms": 1313.711023,
+        "first_frame_decoded_eager_bytes": 1003092,
+        "first_frame_eager_wire_bytes": 377199,
+        "first_frame_scene_bytes": 522790,
+        "geometry_budget": {
+          "crown_instance_bytes": 92496,
+          "crown_instances": 1927,
+          "legacy_foliage_bytes": 52810944,
+          "mesh_bytes": 192357192
+        },
+        "lake_plane_m": -17.0,
+        "planar_pass": false,
+        "procedural_road_lamps": 512,
+        "scene_bytes": 3561858,
+        "triangles": 2009440
+      }
+    },
+    "candidate": {
+      "image": {
+        "bytes": 1121364,
+        "sha256": "486e8ae53ba41cd95f16afafbb6db5e8da44af3cf0e7f5e1244ae14a5e2b2a8a"
+      },
+      "peak_rss_kib": 934556,
+      "render": {
+        "adapter": "Vulkan: llvmpipe (LLVM 19.1.7, 256 bits)",
+        "draw_calls": 494,
+        "first_eager_ms": 2001.0241560000002,
+        "first_frame_decoded_eager_bytes": 1003092,
+        "first_frame_eager_wire_bytes": 377199,
+        "first_frame_scene_bytes": 560266,
+        "geometry_budget": {
+          "crown_instance_bytes": 146496,
+          "crown_instances": 3052,
+          "legacy_foliage_bytes": 81443760,
+          "mesh_bytes": 194058192
+        },
+        "lake_plane_m": -17.0,
+        "planar_pass": false,
+        "procedural_road_lamps": 512,
+        "scene_bytes": 3620018,
+        "triangles": 2040940
+      }
+    }
+  },
+  "time": "2026-06-21T12:00:00+08:00"
+}

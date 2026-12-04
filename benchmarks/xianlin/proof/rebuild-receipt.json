@@ -1,0 +1,22 @@
+{
+  "inputs": {
+    "map": "8b750586f836b19cb1b693770b3b9b294c3e9f6c",
+    "twinview": "3eed54e8b6748c0dd7dff871f324b9514767c4ce",
+    "baked_ground_light": true,
+    "vegetation_sha256": "5624c1707f50ee9bb7c03ada9e8401698f7b7f20f0d5f2ec053f086ce9775040"
+  },
+  "files": {
+    "manifest.json": {
+      "bytes": 183067,
+      "sha256": "7ec4783c9d821efef505847d72076c3c5e6346fff9633ad9458bf03609c901ce"
+    },
+    "twin.pack": {
+      "bytes": 4129731,
+      "sha256": "0fede5bb4855fea6afda7e07ea8a6ecaed68d4ea06e72bfbe35afab9c3745b5b"
+    },
+    "world-report.json": {
+      "bytes": 972847,
+      "sha256": "fd24fdc09c5134054d5547c448a3847e864c90f720813c673e69af39a9866f7f"
+    }
+  }
+}

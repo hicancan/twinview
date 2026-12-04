@@ -1,0 +1,18 @@
+{
+  "selected_vs_neighbor_ratio": 19.29967949749698,
+  "selected_vs_same_pane_off_ratio": 19.29967949749698,
+  "selected_and_neighbor_luma": {
+    "selected": 0.9715727487169861,
+    "neighbor": 0.002932109512465014
+  },
+  "control_luma": {
+    "selected": 0.002932109512465014,
+    "neighbor": 0.002932109512465014
+  },
+  "room_pair": [
+    "\u4ed9\u6797/\u65594-405",
+    "\u4ed9\u6797/\u65594-406"
+  ],
+  "instant": "2026-12-01T18:30:00+08:00",
+  "status": "local Linux diagnostic only"
+}

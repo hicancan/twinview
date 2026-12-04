@@ -1,0 +1,23 @@
+{
+  "renderer": "5de019bb03aac6f29fe10af9e7cd10eb02c9741acde8d55954b68ae5140e1a1c",
+  "pack": "0fede5bb4855fea6afda7e07ea8a6ecaed68d4ea06e72bfbe35afab9c3745b5b",
+  "camera": "180e5d2e2c7a40f79906ed47cd248aa56e168e4e70464166e6c67f7c04792b3c",
+  "image_pairs": {
+    "noon": {
+      "changed_pixels": 135455,
+      "mean_abs_rgb_code_delta": 0.05221080889917695,
+      "sha256": [
+        "dec1b74dd34ae9ae494d7e9a3ee607c4c882f173d54b37572a84db4ab24a2f8f",
+        "07fe0edb60af5fd9576d565d7a877e03913d7d021d8510c3e995124ef9c23903"
+      ]
+    },
+    "night": {
+      "changed_pixels": 0,
+      "mean_abs_rgb_code_delta": 0.0,
+      "sha256": [
+        "64d163b4b53a880829c9c93acd302469e667700bb8f33eb1beea8f5bf8c2c5ed",
+        "64d163b4b53a880829c9c93acd302469e667700bb8f33eb1beea8f5bf8c2c5ed"
+      ]
+    }
+  }
+}
