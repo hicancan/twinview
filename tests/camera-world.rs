@@ -151,4 +151,69 @@ fn authored_xianlin_gate_and_library_share_one_physical_camera() {
         "gate foot at {wgs:?}, datum z={z:.6} m, eye clearance={:.6} m; library datum z={library_z:.6} m, overhead clearance={metres:.6} m; fly peak={peak:.6} m",
         camera_z - z
     );
+    // The headless screenshot script camera can see every waypoint even
+    // when physical support blocks a person. An optional acceptance check
+    // follows the real frozen waypoints with normal collision and will fail
+    // at the first blocker instead of treating scripted poses as walking.
+    if let Some(route) = std::env::var_os("WALK_AXIS_ROUTE_JSON") {
+        let route: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(route).unwrap()).unwrap();
+        let waypoints: Vec<[f64; 2]> = serde_json::from_value(route["points"].clone()).unwrap();
+        let mut pose = ctl
+            .spawn_at(
+                &world,
+                &model,
+                spawn,
+                viewport,
+                limits,
+                &WalkTarget {
+                    xy: model.local_xy(gate).unwrap(),
+                    surface: WalkSurface::Outdoors,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        ctl.follow(
+            &world,
+            &model,
+            waypoints
+                .iter()
+                .copied()
+                .map(twinview::overlay::RoutePoint::Ground)
+                .collect(),
+        )
+        .unwrap();
+        let mut next = 0;
+        for tick in 0..31_000 {
+            let f = ctl
+                .input(
+                    &world,
+                    &model,
+                    pose,
+                    viewport,
+                    limits,
+                    &InputFrame::default(),
+                    1. / 60.,
+                )
+                .unwrap();
+            pose = f.pose;
+            if let Some(guide) = ctl.guide(&world) {
+                next = guide.next_index;
+            }
+            match f.progress {
+                twinview::walk::WalkProgress::Arrived => return,
+                twinview::walk::WalkProgress::Blocked => panic!(
+                    "physical route blocked after {:.3} s at {:?}; next waypoint {next} {:?}",
+                    tick as f64 / 60.,
+                    pose.center,
+                    waypoints.get(next)
+                ),
+                _ => {}
+            }
+        }
+        panic!(
+            "physical route did not arrive; last pose {:?}, next waypoint {next}",
+            pose.center
+        );
+    }
 }
