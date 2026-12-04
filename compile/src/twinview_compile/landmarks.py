@@ -110,7 +110,7 @@ def colonnade_roof(out, feature, x0, x1, half_depth, plan, soffit, thickness):
     for x in feature.get('roof_ribs_m',()):
         slab(trim, plan(x-.22,-d+.65,x+.22,d-.65), z+.08, z+.27)
 
-def surface_details(layers, local, spec, area):
+def surface_details(layers, local, spec, area, *, paved_zones=None, exclude_paving=False):
     """Optional local markings; roads, buildings, greens and water retain their footprints."""
     if not spec: return []
     ids={f['properties']['id']:f for k in ('places','waters') for f in layers[k]}
@@ -135,7 +135,6 @@ def surface_details(layers, local, spec, area):
             if g.area>.035: out.append((mat,g,z))
         else:
             for part in getattr(g,'geoms',()): add(mat,part,z)
-    add('paving-grey',open_area,.18)
     x0,y0,x1,y1=spec['plaza_bounds_m'];step=spec['paving_pitch_m']; width=spec['paving_joint_m']
     joints=[]; u=0
     while u<=max(-x0,x1):
@@ -145,7 +144,16 @@ def surface_details(layers, local, spec, area):
     v=y0
     while v<=y1:
         joints.append(rect(x0,v-width/2,x1,v+width/2));v+=step
-    add('granite-grey',plaza(union_all(joints)).intersection(open_area),.21)
+    joint_grid = plaza(union_all(joints))
+    joint = joint_grid.intersection(open_area)
+    if paved_zones is not None:
+        from .paving import Zone
+        # Ownership comes from the supplied exact road polygon and mapped reserve
+        # layers, not the historical display buffers above.
+        paved_zones.append(Zone(spec['plaza_anchor'], 'entry_apron', footprint, joint_grid))
+    if not exclude_paving:
+        add('paving-grey',open_area,.18)
+        add('granite-grey',joint,.21)
     walk = spec.get('promenade')
     if walk:
         route = next(f for f in layers['ways'] if f['properties']['id'] == walk['ring_way'])
@@ -155,14 +163,19 @@ def surface_details(layers, local, spec, area):
         promenade = Polygon(rail.coords)
         lo, hi = walk['north_m']
         podium = promenade.intersection(translate(rect(-100,lo,100,hi),sx,sy)).intersection(area)
-        add('paving-grey',podium,.16)
         treads = []
         pitch = walk['tread_pitch_m']
         for j in range(int((hi-lo)/pitch)):
             v = lo+j*pitch
             for left in (-7.1, 4.9):
                 treads.append(rect(left,v,left+2.2,v+.85))
-        add('granite-grey',plaza(union_all(treads)).intersection(podium),.19)
+        tread = plaza(union_all(treads)).intersection(podium)
+        if paved_zones is not None:
+            from .paving import Zone
+            paved_zones.append(Zone(walk['ring_way'], 'promenade', podium, tread))
+        if not exclude_paving:
+            add('paving-grey',podium,.16)
+            add('granite-grey',tread,.19)
     # Only the hardscape shoreline visible beside the gate, not the vegetated
     # banks on the other sides of the lake. Use the actual waterline.
     shore=lake.buffer(spec['shore_width_m'],join_style=2).difference(lake)

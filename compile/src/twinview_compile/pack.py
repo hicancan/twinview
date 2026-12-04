@@ -32,6 +32,7 @@ class Mesh:
     uvs: np.ndarray
     ao: np.ndarray
     palette: bool = False
+    position_step_m: float | None = None  # shared lattice for physically joined meshes
 
 
 @dataclass
@@ -67,8 +68,12 @@ def mesh_from(part: Part, material: int, origin=(0., 0., 0.), palette=False, rec
     return Mesh(material, p - np.asarray(origin), n, uv, ao, palette)
 
 
-def mesh_scale(positions):
-    return max(float(np.abs(positions).max()) / 32000., 1e-4) if len(positions) else 1e-4
+def mesh_scale(positions, position_step_m=None):
+    extent = float(np.abs(positions).max()) if len(positions) else 0.
+    scale = max(extent / 32000., 1e-4) if position_step_m is None else float(position_step_m)
+    if not math.isfinite(scale) or scale <= 0 or extent / scale > 32767:
+        raise ValueError('mesh positions do not fit their declared quantization lattice')
+    return scale
 
 
 def payload_bounds(section, palette, materials):
@@ -78,7 +83,7 @@ def payload_bounds(section, palette, materials):
     def local_bounds(mesh):
         if not len(mesh.positions):
             return None
-        scale = mesh_scale(mesh.positions)
+        scale = mesh_scale(mesh.positions, mesh.position_step_m)
         bound = np.stack((mesh.positions.min(axis=0), mesh.positions.max(axis=0)))
         lo, hi = np.round(bound / scale) * np.float32(scale)
         foliage = mesh.palette and materials[mesh.material]['pattern'].get('kind') == 'foliage'
@@ -135,7 +140,7 @@ def encode(section: Section) -> bytes:
     first_vertex = first_index = 0
     for mesh in section.meshes:
         count = len(mesh.positions)
-        scale = mesh_scale(mesh.positions)
+        scale = mesh_scale(mesh.positions, mesh.position_step_m)
         q = np.round(mesh.positions / scale).astype('<i2')
         nrm = np.round(mesh.normals * 127).astype('i1')
         # pattern coordinates relative to the mesh's own lowest corner, so they stay in range

@@ -178,7 +178,19 @@ def plant(layers, local, rules, spec, campus, fixed=(), courtyards=(), front_bed
     # Seed clusters inside individual mapped greens, then accept only samples
     # separated by the disc radius. Small greens still keep their own seed.
     green = spec["greens"]
+    # A green footprint describes ground, not necessarily a grove. A site
+    # can require explicit, observed cover before synthesizing a canopy.
+    # Other independent rules (mapped trees, road/shore rows and authored
+    # beds/woodlands) retain their evidence even where the underlying
+    # polygon is grass. Unknown cover does not satisfy an explicit allowlist.
+    tree_covers = green.get("tree_covers")
+    if tree_covers is not None:
+        if not isinstance(tree_covers, list) or not all(isinstance(c, str) and c for c in tree_covers):
+            raise ValueError("greens.tree_covers must be a list of nonempty cover names")
+        tree_covers = frozenset(tree_covers)
     for props, g in spatial["greens"]:
+        if tree_covers is not None and props.get("cover") not in tree_covers:
+            continue
         g = g.intersection(allowed)
         gen = rng(props["id"])
         for patch in getattr(g, "geoms", [g]):

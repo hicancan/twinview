@@ -92,7 +92,7 @@ def seeded(text: str) -> float:
 
 
 def build(grammar: dict, record: dict, masses: list, entrances: dict, rooms: list, vocabulary: dict,
-          form_ids: dict | None = None, observation_parts: dict | None = None, *, window_rooms=None, storey_resolver=None) -> Built:
+          form_ids: dict | None = None, observation_parts: dict | None = None, *, window_rooms=None, storey_resolver=None, entry_transitions=None) -> Built:
     """record: the map's building properties; masses: [(Polygon, base, top)] from building_forms in campus metres."""
     if 'residence' in grammar:
         from .residence import build as build_residence
@@ -120,7 +120,8 @@ def build(grammar: dict, record: dict, masses: list, entrances: dict, rooms: lis
     if front := grammar.get('terraced_atrium'):
         from .atrium import mapped_shells, assemble
         solids = mapped_shells(front, form_ids or {})
-        assemble(out, front, form_ids or {}, rooms, wall, signs)
+        assemble(out, front, form_ids or {}, rooms, wall, signs,
+                 transition=(entry_transitions or {})[front['entry_transition']])
     top = max(t for _, _, t in solids)
     levels = int(record.get('levels', 1))
     floors = (storey_resolver or storeys)(grammar, levels, top, authored=record.get('storey_heights_m'))
