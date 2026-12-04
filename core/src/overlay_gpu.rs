@@ -163,13 +163,13 @@ impl OverlayGpu {
         let floor_pipeline = floor(
             "interior floor slice",
             true,
-            w::CompareFunction::LessEqual,
+            crate::gpu::VIEW_DEPTH_COMPARE,
             w::ColorWrites::ALL,
         );
         let lid_depth = floor(
             "floor lid depth",
             true,
-            w::CompareFunction::LessEqual,
+            crate::gpu::VIEW_DEPTH_COMPARE,
             w::ColorWrites::empty(),
         );
         let lid_blend = floor(
@@ -187,7 +187,7 @@ impl OverlayGpu {
             false,
             false,
             false,
-            w::CompareFunction::LessEqual,
+            crate::gpu::VIEW_DEPTH_COMPARE,
             w::ColorWrites::ALL,
         );
         let indoor_pipeline = make(
@@ -199,7 +199,7 @@ impl OverlayGpu {
             true,
             false,
             false,
-            w::CompareFunction::LessEqual,
+            crate::gpu::VIEW_DEPTH_COMPARE,
             w::ColorWrites::ALL,
         );
         let uniform = |data| {

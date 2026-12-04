@@ -8,6 +8,9 @@ struct OverlayFrame {
 @group(0) @binding(0) var<uniform> frame: OverlayFrame;
 @group(0) @binding(1) var<uniform> paint: vec4<f32>; // sRGB + half-width, physical px
 
+// Signed distance in clip space to the near plane, which reversed depth puts at z = w (in front when >= 0).
+fn near_side(c: vec4<f32>) -> f32 { return c.w - c.z; }
+
 fn output_rgb(rgb: vec3<f32>) -> vec3<f32> {
     // An sRGB target encodes on store. A linear/unorm swapchain already wants
     // sRGB numeric values (the same convention as post.wgsl).
@@ -38,15 +41,17 @@ fn screen(p: vec4<f32>) -> vec2<f32> {
     var pb = pa;
     // Clip the centreline at the same near plane as the raster carrier,
     // without screen-space spikes when a path runs underneath the camera.
-    if a.z >= 0. && a.w > 0. {
+    let na = near_side(a);
+    let nb = near_side(b);
+    if na >= 0. && a.w > 0. {
         pa = screen(a);
         pb = pa;
-        if b.z >= 0. && b.w > 0. { pb = screen(b); }
-        else if abs(a.z - b.z) > 1.e-6 { pb = screen(mix(a,b,a.z / (a.z - b.z))); }
-    } else if b.z >= 0. && b.w > 0. {
+        if nb >= 0. && b.w > 0. { pb = screen(b); }
+        else if abs(na - nb) > 1.e-6 { pb = screen(mix(a,b,na / (na - nb))); }
+    } else if nb >= 0. && b.w > 0. {
         pb = screen(b);
         pa = pb;
-        if abs(b.z - a.z) > 1.e-6 { pa = screen(mix(b,a,b.z / (b.z - a.z))); }
+        if abs(nb - na) > 1.e-6 { pa = screen(mix(b,a,nb / (nb - na))); }
     }
     return RouteVarying(frame.vp * vec4<f32>(surface,1.),pa,pb,start_world,end_world,surface);
 }
@@ -114,11 +119,13 @@ struct IndoorVarying {
 ) -> IndoorVarying {
     var a = frame.vp * vec4<f32>(start_world,1.);
     var b = frame.vp * vec4<f32>(end_world,1.);
-    if (a.z < 0. || a.w <= 0.) && (b.z < 0. || b.w <= 0.) {
+    let na = near_side(a);
+    let nb = near_side(b);
+    if (na < 0. || a.w <= 0.) && (nb < 0. || b.w <= 0.) {
         return IndoorVarying(vec4<f32>(-2.,-2.,-1.,1.),vec2<f32>(0.),vec2<f32>(0.));
     }
-    if a.z < 0. && b.z >= 0. { a = mix(a,b,a.z / (a.z-b.z)); }
-    if b.z < 0. && a.z >= 0. { b = mix(b,a,b.z / (b.z-a.z)); }
+    if na < 0. && nb >= 0. { a = mix(a,b,na / (na-nb)); }
+    if nb < 0. && na >= 0. { b = mix(b,a,nb / (nb-na)); }
     let pa = screen(a);
     let pb = screen(b);
     let v = pb-pa;

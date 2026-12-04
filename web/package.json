@@ -1,6 +1,6 @@
 {
   "name": "twinview",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "types": "./twinview.d.ts",
   "exports": {".": {"types": "./twinview.d.ts", "import": "./twinview.js"}}

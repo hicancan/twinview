@@ -160,6 +160,10 @@ fn zero_offset(offset: &[f32; 2]) -> bool {
 impl Camera {
     pub const NEAR_M: f32 = 0.5;
     pub const FAR_M: f32 = 6000.;
+    /// Depth is reversed: the near plane is 1 and the far plane 0, so a float buffer keeps the same relative
+    /// precision at every distance and ground layers a couple of centimetres apart never fight, even far away.
+    pub const NEAR_DEPTH: f32 = 1.;
+    pub const FAR_DEPTH: f32 = 0.;
     pub fn check(&self) -> Result<()> {
         ensure!(
             self.width > 0
@@ -187,11 +191,12 @@ impl Camera {
     }
 
     pub fn vp(&self) -> Mat4 {
+        // Swapping the planes of the ordinary projection maps the near plane to depth 1 and the far one to 0.
         let mut projection = Mat4::perspective_rh(
             self.fov_v_deg.to_radians(),
             self.width as f32 / self.height as f32,
-            self.near_m(),
             Self::FAR_M,
+            self.near_m(),
         );
         projection.z_axis.x = -self.center_offset[0];
         projection.z_axis.y = self.center_offset[1];
@@ -1243,8 +1248,8 @@ impl Geometry {
             return None;
         }
         let inv = cam.vp().inverse();
-        let near = inv.project_point3(Vec3::new(2. * x - 1., 1. - 2. * y, 0.));
-        let dir = (inv.project_point3(Vec3::new(2. * x - 1., 1. - 2. * y, 1.)) - near).normalize();
+        let near = inv.project_point3(Vec3::new(2. * x - 1., 1. - 2. * y, Camera::NEAR_DEPTH));
+        let dir = (inv.project_point3(Vec3::new(2. * x - 1., 1. - 2. * y, Camera::FAR_DEPTH)) - near).normalize();
         let mut best = f32::MAX;
         let mut hit = None;
         for shape in &self.pick {

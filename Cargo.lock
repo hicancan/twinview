@@ -170,29 +170,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "twinview"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "chrono",
- "console_error_panic_hook",
- "earcutr",
- "flate2",
- "glam",
- "js-sys",
- "png",
- "pollster",
- "serde",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "wgpu",
- "winit",
-]
-
-[[package]]
 name = "cc"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1751,6 +1728,29 @@ name = "tracing-core"
 version = "0.1.36"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
+
+[[package]]
+name = "twinview"
+version = "0.1.1"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "chrono",
+ "console_error_panic_hook",
+ "earcutr",
+ "flate2",
+ "glam",
+ "js-sys",
+ "png",
+ "pollster",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "wgpu",
+ "winit",
+]
 
 [[package]]
 name = "unicode-ident"

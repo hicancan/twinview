@@ -188,7 +188,8 @@ impl Visibility {
         });
         let compare = d.create_sampler(&w::SamplerDescriptor {
             label: Some("nearest label depth comparison"),
-            compare: Some(w::CompareFunction::LessEqual),
+            // A probe at least as near as the scene passes: nearer is the larger reversed depth.
+            compare: Some(crate::gpu::VIEW_DEPTH_COMPARE),
             mag_filter: w::FilterMode::Nearest,
             min_filter: w::FilterMode::Nearest,
             ..Default::default()
@@ -346,7 +347,8 @@ mod tests {
         let up = shot.probe((target + Vec3::Z).to_array()).0;
         assert!(up[1] < 0.5); // origin at the top left, like CSS
         let raw = c.vp() * target.extend(1.);
-        assert!(p[2] < raw.z / raw.w && p[2] > 0.);
+        // The metric bias moves the probe toward the eye: a larger reversed depth, still before the near plane.
+        assert!(p[2] > raw.z / raw.w && p[2] < Camera::NEAR_DEPTH);
         for off in [
             [400., 5., 2.],
             [0., -24., 2.],

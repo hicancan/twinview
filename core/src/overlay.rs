@@ -578,9 +578,9 @@ impl FloorMesh {
 
     pub fn hit(&self, cam: &Camera, x: f32, y: f32) -> Option<(f32, Option<u32>)> {
         let inv = cam.vp().inverse();
-        let n = Vec3::new(2. * x - 1., 1. - 2. * y, 0.);
+        let n = Vec3::new(2. * x - 1., 1. - 2. * y, Camera::NEAR_DEPTH);
         let near = inv.project_point3(n);
-        let far = inv.project_point3(n.with_z(1.));
+        let far = inv.project_point3(n.with_z(Camera::FAR_DEPTH));
         let dir = (far - near).normalize_or_zero();
         let heights = self.heights();
         self.vertices

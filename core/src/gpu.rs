@@ -15,7 +15,9 @@ use std::{collections::BTreeMap, sync::{Mutex, OnceLock}};
 use wgpu::{self as w, util::DeviceExt};
 const RG: w::TextureFormat = w::TextureFormat::Rgba8Unorm;
 const SHADOW_SIZE: u32 = 2048;
-const DEP: w::TextureFormat = w::TextureFormat::Depth24Plus;
+// Camera views use reversed float depth (see Camera::NEAR_DEPTH); orthographic shadow cascades keep ordinary depth.
+const DEP: w::TextureFormat = w::TextureFormat::Depth32Float;
+pub(crate) const VIEW_DEPTH_COMPARE: w::CompareFunction = w::CompareFunction::GreaterEqual;
 const ATTRS: [w::VertexAttribute; 7] =
     w::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32,4=>Uint32,5=>Float32,6=>Uint32];
 const SHADOW_ATTRS: [w::VertexAttribute; 3] = [ATTRS[0], ATTRS[4], ATTRS[6]];
@@ -379,7 +381,8 @@ fn draw_pipe(
         depth_stencil: (!matches!(input, Input::Screen)).then_some(w::DepthStencilState {
             format: DEP,
             depth_write_enabled: true,
-            depth_compare: w::CompareFunction::LessEqual,
+            // A pass without colour targets renders a shadow cascade, the only orthographic, ordinary-depth view.
+            depth_compare: if formats.is_empty() { w::CompareFunction::LessEqual } else { VIEW_DEPTH_COMPARE },
             stencil: Default::default(),
             bias: if formats.is_empty() {
                 w::DepthBiasState {
@@ -1242,10 +1245,10 @@ impl Renderer {
             load: w::LoadOp::Clear(x),
             store: w::StoreOp::Store,
         };
-        let depth = |view| w::RenderPassDepthStencilAttachment {
+        let depth = |view, far| w::RenderPassDepthStencilAttachment {
             view,
             depth_ops: Some(w::Operations {
-                load: w::LoadOp::Clear(1.),
+                load: w::LoadOp::Clear(far),
                 store: w::StoreOp::Store,
             }),
             stencil_ops: None,
@@ -1263,7 +1266,7 @@ impl Renderer {
             let mut p = e.begin_render_pass(&w::RenderPassDescriptor {
                 label: Some("cascade"),
                 color_attachments: &[],
-                depth_stencil_attachment: Some(depth(&self.shadows[j])),
+                depth_stencil_attachment: Some(depth(&self.shadows[j], 1.)),
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
@@ -1280,7 +1283,7 @@ impl Renderer {
                     resolve_target: None,
                     ops: op(w::Color::TRANSPARENT),
                 })],
-                depth_stencil_attachment: Some(depth(&self.mirror.depth)),
+                depth_stencil_attachment: Some(depth(&self.mirror.depth, Camera::FAR_DEPTH)),
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
@@ -1323,7 +1326,7 @@ impl Renderer {
                         },
                     }),
                 ],
-                depth_stencil_attachment: Some(depth(&self.depth)),
+                depth_stencil_attachment: Some(depth(&self.depth, Camera::FAR_DEPTH)),
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
