@@ -43,7 +43,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
     if (adaptiveResolution) viewer.reset_frame_timing?.();
   };
   const stopObservingVisibility = env.visibility?.(resetTiming);
-  let roomModes = new Map(), nextRoomModes = null, highlight = null, changedHighlight = false;
+  let roomModes = new Map(), nextRoomModes = null, scheduleActive = false, highlight = null, changedHighlight = false;
   let hidden = new Set(), nextHidden = null;
   let dark = false, flatten = 1, fade = 0, gradeDirty = false, buildingViewDirty = false;
 
@@ -365,6 +365,20 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       }
       time = date.toISOString();
     },
+    setRoomLightSchedule(schedule) {
+      verify();
+      viewer.set_room_light_schedule(schedule === null ? undefined : encoded(schedule,'room light schedule'),time);
+      roomModes = new Map();
+      nextRoomModes = null;
+      scheduleActive = schedule !== null;
+    },
+    roomLightStatus(id,date) {
+      verify();
+      if (typeof id !== 'string' || Object.prototype.toString.call(date) !== '[object Date]' || !Number.isFinite(date.getTime())) {
+        throw new TypeError('expected a canonical room ID and a valid Date');
+      }
+      return scheduleActive ? viewer.scheduled_room_light(id,date.toISOString()) : 'unknown';
+    },
     setRoomStates(states) {
       verify();
       if (Object.prototype.toString.call(states) !== '[object Map]') throw new TypeError('expected a room-state Map');
@@ -375,7 +389,8 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
         if (idx !== undefined) next.set(idx,modes.get(state));
       }
       const target = nextRoomModes || roomModes;
-      if (target.size === next.size && [...next].every(([id,s])=>target.get(id) === s)) return;
+      if (!scheduleActive && target.size === next.size && [...next].every(([id,s])=>target.get(id) === s)) return;
+      scheduleActive = false;
       nextRoomModes = next;
     },
     setHidden(ids) {

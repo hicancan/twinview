@@ -199,6 +199,15 @@ impl Viewer {
         self.renderer.reload(&self.scene);
         Ok(())
     }
+    pub fn set_room_light_schedule(&mut self, json: Option<String>, iso: &str) -> Result<(), JsValue> {
+        if self.scene.set_room_light_schedule(json.as_deref(), iso).map_err(err)? {
+            self.renderer.reload(&self.scene);
+        }
+        Ok(())
+    }
+    pub fn scheduled_room_light(&self, room: &str, iso: &str) -> Result<String, JsValue> {
+        Ok(self.scene.scheduled_room_light(room, iso).map_err(err)?.as_str().into())
+    }
     pub fn set_hidden(&mut self, ids: &[u32]) -> Result<(), JsValue> {
         self.scene.set_hidden(ids).map_err(err)?;
         self.renderer.reload(&self.scene);
@@ -304,6 +313,9 @@ impl Viewer {
     pub fn frame(&mut self, json: &str, iso: &str, t: f32) -> Result<u32, JsValue> {
         let c: Camera = serde_json::from_str(json).map_err(err)?;
         c.check().map_err(err)?;
+        if self.scene.update_room_light_schedule(iso).map_err(err)? {
+            self.renderer.reload(&self.scene);
+        }
         if self.config.width != c.width || self.config.height != c.height {
             self.config.width = c.width;
             self.config.height = c.height;

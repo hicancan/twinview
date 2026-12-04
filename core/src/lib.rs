@@ -17,6 +17,7 @@ pub mod overlay;
 pub mod quality;
 mod overlay_gpu;
 mod roof;
+pub mod room_schedule;
 pub mod scene;
 mod solar;
 pub mod terrain;

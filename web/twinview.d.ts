@@ -286,6 +286,17 @@ export interface WalkState {
   readonly nextTurn: {readonly positionM: readonly [number, number, number]} | null;
 }
 
+export type RoomLightStatus = 'unknown' | 'dark' | 'lit';
+/** Room IDs are authored canonical IDs; date keys and interval minutes are China Standard Time. */
+export interface RoomLightSchedule {
+  readonly schema: 'twinview-room-lights/1';
+  readonly timezone: 'Asia/Shanghai';
+  readonly rooms: readonly EntityId[];
+  readonly days: Readonly<Record<string, {
+    readonly occupied: Readonly<Record<EntityId, readonly (readonly [start: number, end: number])[]>>;
+  }>>;
+}
+
 export interface Twinview {
   readonly input: DeviceInput;
   /** Supply authored support. No mode is set; zooming lowers the single camera. */
@@ -344,7 +355,10 @@ export interface Twinview {
   on<T extends keyof CameraEvents>(type: T, callback: (event: CameraEvents[T]) => void): () => void;
   off<T extends keyof CameraEvents>(type: T, callback: (event: CameraEvents[T]) => void): void;
   setTime(time: Date): void;
-  /** Replace all room states. Unknown ID strings are ignored; unlisted rooms are unlit. */
+  /** Use a local or downloaded schedule; setTime drives it. Null clears the schedule and emission. */
+  setRoomLightSchedule(schedule: RoomLightSchedule | string | null): void;
+  roomLightStatus(room: EntityId, time: Date): RoomLightStatus;
+  /** Replace all room states and stop automatic scheduling. Unknown IDs are ignored. */
   setRoomStates(states: ReadonlyMap<EntityId, RoomState>): void;
   /** Replace hidden canonical building IDs. Pass [] to show all. Unknown/room IDs are ignored. */
   setHidden(ids: readonly EntityId[]): void;

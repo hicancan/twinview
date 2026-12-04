@@ -101,6 +101,33 @@ test('room mode and highlight replacement use canonical ids; identical setters d
   assert.deepEqual(calls.filter(c=>c[0]==='highlight').at(-1),['highlight',0xffffffff,0xffffffff]);
   unblock();api.dispose();
 });
+test('schedule follows the frame instant and explicit manual lights replace it',async()=>{
+  const {runtime,api,calls,tick,viewer}=engine();
+  viewer.set_room_light_schedule=(raw,at)=>calls.push(['schedule',raw===undefined?null:JSON.parse(raw),at]);
+  viewer.scheduled_room_light=(id,at)=>{calls.push(['query-schedule',id,at]);return 'lit';};
+  const at=new Date('2026-12-03T19:00:00+08:00');
+  const schedule={schema:'twinview-room-lights/1',timezone:'Asia/Shanghai',rooms:[],days:{}};
+  api.setTime(at);
+  assert.equal(api.roomLightStatus('仙林/教3-601',at),'unknown');
+  runtime.initial();runtime.start(18);
+  // Once installed, the schedule wins over a manual overlay awaiting the next draw.
+  api.setRoomStates(new Map([['仙林/教3-601','lit']]));
+  api.setRoomLightSchedule(schedule);
+  assert.deepEqual(calls.find(c=>c[0]==='schedule'),['schedule',schedule,at.toISOString()]);
+  assert.equal(api.roomLightStatus('仙林/教3-601',at),'lit');
+  assert.throws(()=>api.roomLightStatus('仙林/教3-601',new Date(NaN)),TypeError);
+  await tick();
+  assert.equal(calls.filter(c=>c[0]==='rooms').length,0);
+  // Even an empty manual map must disable a live schedule.
+  api.setRoomStates(new Map());
+  assert.equal(api.roomLightStatus('仙林/教3-601',at),'unknown');
+  await tick();
+  assert.deepEqual(calls.filter(c=>c[0]==='rooms'),[['rooms',[],[]]]);
+  api.setRoomLightSchedule(null);
+  assert.deepEqual(calls.findLast(c=>c[0]==='schedule'),['schedule',null,at.toISOString()]);
+  api.dispose();
+});
+
 test('MapLibre camera conventions and campus UTM projection',()=>{
   const o=utm50(118.93,32.11);
   const g=geoScenePoint([118.93,32.11,10],o);

@@ -544,6 +544,26 @@ impl TwinRenderer {
         Ok(())
     }
 
+    /// Use an existing release's interval-only JSON. None clears emission and the schedule.
+    pub fn set_room_light_schedule(&self, json: Option<String>, iso: String) -> std::result::Result<(), TwinRenderError> {
+        let mut s = self.state()?;
+        let State {scene,attached,..} = &mut *s;
+        if scene.set_room_light_schedule(json.as_deref(), &iso)? {
+            if let Some(view) = attached { view.gpu.reload(scene); }
+        }
+        Ok(())
+    }
+
+    /// The host supplies the same scene instant as the clock or time slider.
+    pub fn update_room_light_schedule(&self, iso: String) -> std::result::Result<(), TwinRenderError> {
+        let mut s = self.state()?;
+        let State {scene,attached,..} = &mut *s;
+        if scene.update_room_light_schedule(&iso)? {
+            if let Some(view) = attached { view.gpu.reload(scene); }
+        }
+        Ok(())
+    }
+
     pub fn set_routes(&self, json: String) -> std::result::Result<(), TwinRenderError> {
         let input: RouteInput = serde_json::from_str(&json).context("decode route overlays")?;
         let mut s=self.state()?;

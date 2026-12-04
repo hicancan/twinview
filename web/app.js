@@ -26,8 +26,23 @@ async function demo() {
   // Diagnostic handle for the integration tests; the renderer itself installs no globals.
   window.campusDemo = {renderer,state};
   const base = renderer.getCamera();
-  const roomStates = new Map([...simulatedLights(renderer.scene.rooms)].map(i => [renderer.scene.rooms[i],'lit']));
-  renderer.setRoomStates(roomStates);
+  const manualDemo = query.get('room-lights') === 'demo';
+  const roomStates = manualDemo
+    ? new Map([...simulatedLights(renderer.scene.rooms)].map(i => [renderer.scene.rooms[i],'lit']))
+    : new Map();
+  let nightWindows = manualDemo ? 'demo' : 'unavailable';
+  if (manualDemo) renderer.setRoomStates(roomStates);
+  if (query.get('room-lights') === 'schedule') {
+    // Opt-in: loading a release feed is not on the first-frame critical path.
+    fetch(url('room-lights.json')).then(response => {
+      if (!response.ok) throw Error(`Room lights HTTP ${response.status}`);
+      return response.text();
+    }).then(schedule => {
+      if (nightWindows === 'manual') return;
+      renderer.setRoomLightSchedule(schedule);
+      nightWindows = 'schedule';
+    }).catch(() => {}); // missing/invalid feed leaves the windows dark
+  }
   const uiState = {
     ready:true,simulated_room_lights:roomStates.size,
     firstResources:[...performance.getEntriesByType('navigation'),...performance.getEntriesByType('resource')]
@@ -57,12 +72,13 @@ async function demo() {
       go({center,zoom:clamp(zoom,14,22),bearing:renderer.getCamera().bearing,pitch:40});
     },
     roomState(id,value) {
+      nightWindows = 'manual';
       if (value) roomStates.set(id,value);
       else roomStates.delete(id);
       renderer.setRoomStates(roomStates);
     },
     currentState: id => roomStates.get(id) || '',
-    metrics: () => ({...lastStats,capturedAt:new Date().toISOString(),frameIntervalSource:'requestAnimationFrame',nightWindows:'demo'}),
+    metrics: () => ({...lastStats,capturedAt:new Date().toISOString(),frameIntervalSource:'requestAnimationFrame',nightWindows}),
     home,
   };
   // Feed a transform rather than letting pointer handlers own the engine camera.

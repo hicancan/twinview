@@ -447,6 +447,13 @@ struct EagerSupport {
     coarse_roofs: BTreeMap<u16, Option<Vec3>>,
 }
 
+struct ScheduledAppearance {
+    schedule: crate::room_schedule::RoomLightSchedule,
+    index: BTreeMap<String, u16>,
+    iso: String,
+    utc_minute: i64,
+}
+
 pub struct Scene {
     pub manifest: Manifest,
     eager: Section,
@@ -455,6 +462,7 @@ pub struct Scene {
     sections: BTreeMap<usize, Section>,
     hidden: HashSet<u16>,
     pub appearance: RoomAppearance,
+    room_schedule: Option<ScheduledAppearance>,
     building_meta: BuildingMetadata,
     roofs: RwLock<BTreeMap<u16, Option<Vec3>>>,
     terrain: Terrain,
@@ -753,6 +761,7 @@ impl Scene {
             sections: BTreeMap::new(),
             hidden: HashSet::new(),
             appearance: RoomAppearance::default(),
+            room_schedule: None,
             building_meta,
             roofs: RwLock::default(),
             terrain: Terrain::default(),
@@ -943,12 +952,54 @@ impl Scene {
             max,
         })
     }
+    /// Install a dated schedule, or clear room emission when no source is available.
+    /// The current instant is evaluated before replacing the previous state.
+    pub fn set_room_light_schedule(&mut self, json: Option<&str>, iso: &str) -> Result<bool> {
+        use crate::room_schedule::{Moment, RoomLightSchedule};
+        let (next, states) = if let Some(json) = json {
+            let schedule = RoomLightSchedule::from_json(json)?;
+            let at = Moment::parse(iso)?;
+            let index = schedule.index(&self.manifest.rooms);
+            let states = schedule.lit_at(&at, &index);
+            (Some(ScheduledAppearance { schedule, index, iso: iso.into(), utc_minute: at.utc_minute }), states)
+        } else {
+            (None, BTreeMap::new())
+        };
+        self.room_schedule = next;
+        let changed = self.appearance.states != states;
+        if changed { self.appearance.states = states; }
+        Ok(changed)
+    }
+
+    /// Update time without rebuilding geometry. Re-evaluate at most once per UTC minute.
+    pub fn update_room_light_schedule(&mut self, iso: &str) -> Result<bool> {
+        let Some(schedule) = &mut self.room_schedule else { return Ok(false); };
+        if schedule.iso == iso { return Ok(false); }
+        let at = crate::room_schedule::Moment::parse(iso)?;
+        schedule.iso = iso.into();
+        if schedule.utc_minute == at.utc_minute { return Ok(false); }
+        schedule.utc_minute = at.utc_minute;
+        let next = schedule.schedule.lit_at(&at, &schedule.index);
+        let changed = self.appearance.states != next;
+        if changed { self.appearance.states = next; }
+        Ok(changed)
+    }
+
+    pub fn scheduled_room_light(&self, room: &str, iso: &str) -> Result<crate::room_schedule::RoomLight> {
+        use crate::room_schedule::RoomLight;
+        Ok(match &self.room_schedule {
+            Some(s) if s.index.contains_key(room) => s.schedule.state_at(room, iso)?,
+            _ => RoomLight::Unknown,
+        })
+    }
+
     pub fn set_lights(&mut self, keys: &[usize]) -> Result<()> {
         ensure!(
             keys.iter()
                 .all(|i| *i < self.manifest.rooms.len() && *i < NO_ID as usize),
             "bad room index"
         );
+        self.room_schedule = None;
         self.appearance.states = keys.iter().map(|&id| (id as u16, 1)).collect();
         Ok(())
     }
@@ -964,6 +1015,7 @@ impl Scene {
             );
             states.insert(id as u16, mode);
         }
+        self.room_schedule = None;
         self.appearance.states = states;
         Ok(())
     }
@@ -1482,12 +1534,38 @@ mod visibility_tests {
             sections: BTreeMap::from([(0, detail)]),
             hidden: HashSet::from([0]),
             appearance: RoomAppearance::default(),
+            room_schedule: None,
             building_meta,
             roofs: RwLock::default(),
             terrain: Terrain::default(),
             prepared_support: BTreeMap::new(),
             eager_support: None,
         }
+    }
+
+    #[test]
+    fn room_schedule_updates_and_clears_only_emission_flags() {
+        use crate::room_schedule::RoomLight;
+        let mut scene = scene(false);
+        let data = r#"{"schema":"twinview-room-lights/1","timezone":"Asia/Shanghai",
+            "rooms":["Main-101"],"days":{"2026-12-03":{"occupied":{"Main-101":[[1140,1200]]}}}}"#;
+        scene.set_highlight(u32::MAX, 0).unwrap();
+        let lit = "2026-12-03T19:00:00+08:00";
+        let missing = "2026-12-04T19:00:00+08:00";
+        assert!(scene.set_room_light_schedule(Some(data), lit).unwrap());
+        assert_eq!(scene.appearance.states.get(&0), Some(&1));
+        assert_eq!(scene.scheduled_room_light("Main-101", lit).unwrap(), RoomLight::Lit);
+        assert!(!scene.update_room_light_schedule("2026-12-03T19:00:37+08:00").unwrap());
+        assert!(scene.set_room_light_schedule(Some("{}"), lit).is_err());
+        assert_eq!(scene.appearance.states.get(&0), Some(&1));
+        assert!(scene.update_room_light_schedule(missing).unwrap());
+        assert!(scene.appearance.states.is_empty());
+        assert!(scene.appearance.highlight.is_some());
+        assert_eq!(scene.scheduled_room_light("Main-101", missing).unwrap(), RoomLight::Unknown);
+        assert!(scene.update_room_light_schedule(lit).unwrap());
+        scene.set_lights(&[]).unwrap();
+        assert!(!scene.update_room_light_schedule(lit).unwrap());
+        assert!(scene.appearance.states.is_empty());
     }
 
     #[test]

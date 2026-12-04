@@ -1,6 +1,7 @@
 """Freeze two adjoining modeled classroom panes from a verified v2 campus pack."""
 import argparse
 import hashlib
+from datetime import datetime, timedelta, timezone
 import json
 import math
 from pathlib import Path
@@ -85,7 +86,32 @@ def main():
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--building", default="仙林/教3")
     ap.add_argument("--alternate", default=0, type=int)
+    ap.add_argument("--schedule", type=Path, help="select a lit/dark pair from this interval-only snapshot")
+    ap.add_argument("--time", help="RFC3339 instant used to select a scheduled pair")
     a = ap.parse_args()
+    if (a.schedule is None) != (a.time is None) or a.alternate < 0:
+        ap.error("--schedule and --time must be provided together and --alternate must be nonnegative")
+    active, covered, snapshot = None, None, None
+    if a.schedule:
+        raw = a.schedule.read_bytes()
+        snapshot = hashlib.sha256(raw).hexdigest()
+        data = json.loads(raw)
+        if data["schema"] != "twinview-room-lights/1" or data["timezone"] != "Asia/Shanghai":
+            raise ValueError("expected a China Standard Time room-light snapshot")
+        when = datetime.fromisoformat(a.time)
+        if when.tzinfo is None:
+            raise ValueError("schedule requires an explicit UTC offset")
+        local = when.astimezone(timezone(timedelta(hours=8)))
+        today, yesterday = local.date(), local.date() - timedelta(days=1)
+        if today.isoformat() not in data["days"]:
+            raise ValueError("schedule date is not published")
+        covered = set(data["rooms"])
+        minute = local.hour * 60 + local.minute
+        active = set()
+        for date, elapsed in ((today, minute), (yesterday, 1440 + minute)):
+            for room, intervals in data["days"].get(date.isoformat(), {}).get("occupied", {}).items():
+                if any(start <= elapsed < end for start, end in intervals):
+                    active.add(room)
     m = json.loads((a.pack/"manifest.json").read_text(encoding="utf-8"))
     bld = m["buildings"].index(a.building)
     all_glass=[]
@@ -118,13 +144,24 @@ def main():
                 continue
             # Prefer high wall windows, then closer same-facade room pairs.
             rank=-float((p[2][2]+q[2][2])/2) + .46*abs(float(dist)-3.3)
-            eligible.append((rank,i,j))
+            if active is not None:
+                left, right = m["rooms"][p[1]], m["rooms"][q[1]]
+                if not {left, right} <= covered or (left in active) == (right in active):
+                    continue
+                pair = (i,j) if left in active else (j,i)
+            else:
+                pair = i,j
+            eligible.append((rank,*pair))
+    if a.alternate >= len(eligible):
+        raise ValueError("no same-facade pane pair for this evidence, time and alternate")
     _,i,j=sorted(eligible)[a.alternate]
     p,q=all_glass[i],all_glass[j]
     camera,pa,pb=camera_for(p,q,1920,1080)
     result=dict(payload_sha256=payload_hash,camera=camera,regions=dict(selected=pa,neighbor=pb),
                 room_index=p[1], rooms=[m["rooms"][p[1]],m["rooms"][q[1]]],
                 chunk=p[0], campus_m=[p[2].tolist(),q[2].tolist()])
+    if snapshot is not None:
+        result.update(schedule_sha256=snapshot, instant=a.time, window_samples="scheduled vs published inactive")
     a.out.write_text(json.dumps(result,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
     print(json.dumps(result,ensure_ascii=False))
 

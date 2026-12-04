@@ -359,6 +359,33 @@ pub unsafe extern "C" fn twinview_native_set_lights(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn twinview_native_set_room_light_schedule(
+    handle: *mut Session, json: *const u8, n: usize, iso: *const u8, time_n: usize,
+) -> i32 {
+    guard(FAILED, || {
+        let s = Session::from_handle(handle)?;
+        let data = input(json, n, twinview::room_schedule::MAX_ROOM_LIGHT_BYTES)?;
+        let time = str::from_utf8(input(iso, time_n, 128)?)?;
+        let data = (!data.is_empty()).then(|| str::from_utf8(data)).transpose()?;
+        if s.scene.set_room_light_schedule(data, time)? { s.gpu.reload(&s.scene); }
+        Ok(0)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn twinview_native_update_room_light_schedule(
+    handle: *mut Session, iso: *const u8, n: usize,
+) -> i32 {
+    guard(FAILED, || {
+        let s = Session::from_handle(handle)?;
+        if s.scene.update_room_light_schedule(str::from_utf8(input(iso, n, 128)?)?)? {
+            s.gpu.reload(&s.scene);
+        }
+        Ok(0)
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn twinview_native_pick(
     handle: *mut Session,
     x: f32,
