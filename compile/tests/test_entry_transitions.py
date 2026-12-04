@@ -92,6 +92,21 @@ class ExteriorTransitionsTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 resolve([{**row,'replace_forms':bad}],forms)
 
+    def test_exposed_stair_cheeks_follow_soil_without_changing_support_or_plan(self):
+        e=example()['example']
+        t=Terrain({(-10.,-10.):-1.4,(-10.,10.):.4,(12.,-10.):-1.1,(12.,10.):.9})
+        reference=e.pieces(0.);joined=e.pieces(0.,terrain=t)
+        p,n,*_=joined.arrays();o,m,*_=reference.arrays()
+        np.testing.assert_allclose(p[:len(o)],o)
+        self.assertGreater(len(p),len(o))
+        sides=p[len(o):];self.assertTrue((np.abs(n[len(o):,2])<1.e-9).all())
+        self.assertEqual(set(sides[:,1]),{e.left,e.right})
+        self.assertTrue((sides[:,2]<=1e-9).all())
+        for x,y,z in sides:
+            if z < -1.e-6: self.assertAlmostEqual(z,t.ground(x,y))
+        self.assertTrue(np.allclose(sides[:,:2].min(axis=0),[e.toe,e.left]))
+        self.assertTrue(np.allclose(sides[:,:2].max(axis=0),[e.upper,e.right]))
+
     def test_cannot_create_support_in_an_occupied_space(self):
         t=Terrain({(-10.,-10.):0.,(-10.,10.):0.,(12.,-10.):2.,(12.,10.):2.})
         with self.assertRaisesRegex(ValueError,'overlap'):

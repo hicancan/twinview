@@ -267,7 +267,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
         base = base_z[entry.owner]
         corner = (*entry.frame.xy(entry.toe, (entry.left+entry.right)*.5), base)
         eager.instances.append(Instance(palette_count + len(eager.meshes), *corner))
-        eager.meshes.append(mesh_from(entry.pieces(base), material_ids[entry.material], corner))
+        eager.meshes.append(mesh_from(entry.pieces(base, terrain=terrain), material_ids[entry.material], corner))
         for fid in entry.replace_forms:
             replaced[entry.owner].update(form_ids[entry.owner][fid])
     facade_cuts = defaultdict(list)
