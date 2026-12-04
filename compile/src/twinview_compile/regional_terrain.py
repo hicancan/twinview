@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import shapely
 from shapely import constrained_delaunay_triangles, get_parts, union_all
-from shapely.geometry import LineString, Polygon, box
+from shapely.geometry import LineString, Point, Polygon, box
 
 from .terrain import DrapedPart, Facet
 
@@ -87,12 +87,25 @@ class Field:
         tile=self.spec['tile_m']
         l,b,r,t=self.spec['core_xyxy_m']
         x0,y0,x1,y1=self.bounds
+        runs=self.spec.get('tile_rows')
+        active=None
+        if runs is not None:
+            active=set()
+            for j,i,k in runs:
+                if not (all(type(v) is int for v in (i,j,k)) and
+                        x0//tile<=i<=k<x1//tile and y0//tile<=j<y1//tile):
+                    raise ValueError('invalid visibility tile run')
+                for ix in range(i,k+1):
+                    if (ix,j) in active: raise ValueError('repeated visibility tile')
+                    active.add((ix,j))
+            if not all((i,j) in active for i in range(l//tile,r//tile) for j in range(b//tile,t//tile)):
+                raise ValueError('visibility domain does not contain the working core')
         out={}
         for i in range(x0//tile,x1//tile):
             for j in range(y0//tile,y1//tile):
                 x,y=(i+.5)*tile,(j+.5)*tile
                 d=math.hypot(max(0,l-x,x-r),max(0,b-y,y-t))
-                if d:
+                if d and (active is None or (i,j) in active):
                     out[i,j]=next(v['step_m'] for v in self.spec['lod'] if v['through_m'] is None or d<=v['through_m'])
         return out
 
@@ -133,10 +146,55 @@ class Region:
         return {'format':s['format'],'xy_bounds_m':list(self.field.bounds),'core_xyxy_m':s['core_xyxy_m'],
                 'source_step_m':self.field.step,'tile_m':s['tile_m'],
                 'render_tile_m':s['mesh_tile_m'],'lod_tiles':dict(sorted(Counter(self.tiles.values()).items())),
-                'outer_triangles':len(self.faces),'source':s['source']}
+                'outer_triangles':len(self.faces),'protected_grade_m2':self.protected.area,'visibility':s.get('visibility'),'source':s['source']}
 
 
-def extend(terrain, field):
+def inner_grades(terrain,field,core,footprint):
+    """Keep the calibrated area, not the rectangle that merely surrounds it.
+
+    Use every native-grid cell touched by positive support evidence. Nodes on
+    its boundary and all intersections with old facets keep their old height.
+    Everything beyond one source cell is sampled from the authentic DSM.
+    """
+    step=field.step
+    l,b,r,t=field.spec['core_xyxy_m']
+    if footprint.is_empty or not core.covers(footprint):
+        raise ValueError('inner evidence footprint must be inside the working tile envelope')
+    old={}
+    for i in range(l,r,step):
+        for j in range(b,t,step):
+            cell=box(i,j,i+step,j+step)
+            if footprint.intersects(cell):
+                old[i,j]=cell
+    support=union_all(list(old.values()))
+    kept=list(_core_facets(terrain,support))
+    @lru_cache(None)
+    def grade(x,y):
+        d=support.distance(Point(x,y))
+        if d<1.e-7:
+            return terrain.ground(x,y)
+        if d>=step:
+            return field.height(x,y)
+        a=d/step; a*=a*(3.-2.*a)
+        return (1-a)*terrain.ground(x,y)+a*field.height(x,y)
+    for x in range(l,r,step):
+        for y in range(b,t,step):
+            if (x,y) in old: continue
+            n=step; a,v,c,d=(x,y),(x+n,y),(x+n,y+n),(x,y+n)
+            ring=[a]
+            for left,right,adj in ((a,v,(x,y-n)),(v,c,(x+n,y)),(c,d,(x,y+n)),(d,a,(x-n,y))):
+                if adj in old:
+                    ring.extend(p for p in terrain.edge_points(LineString([left,right])) if
+                                math.dist(left,p)>1.e-7 and math.dist(right,p)>1.e-7)
+                ring.append(right)
+            if len(ring)==5:
+                kept.extend((triangle(a,v,c,grade),triangle(a,c,d,grade)))
+            else:
+                mid=(x+n/2,y+n/2)
+                kept.extend(triangle(mid,u,vv,grade) for u,vv in zip(ring,ring[1:]))
+    return kept,support,grade
+
+def extend(terrain, field, *, footprint=None):
     """Trim only the old outer fringe, then install one stitched facet index."""
     spec=field.spec
     l,b,r,t=spec['core_xyxy_m']; core=box(l,b,r,t); tile=spec['tile_m']
@@ -146,30 +204,28 @@ def extend(terrain, field):
         raise ValueError('regional vertical CRS mismatch')
     if any(not core.covers(w.visible) for w in terrain.waters if w.visible is not None):
         raise ValueError('regional core must retain all prepared water controls')
-    kept=list(_core_facets(terrain,core))
     layout=field.tile_layout()
-    @lru_cache(None)
-    def height(x,y):
-        cx=min(max(l,x),r); cy=min(max(b,y),t)
-        d=math.hypot(cx-x,cy-y)
-        if not d:
-            return terrain.ground(cx,cy)
-        if d>=spec['collar_m']:
-            return field.height(x,y)
-        a=d/spec['collar_m']; a=a*a*(3-2*a)
-        return (1-a)*terrain.ground(cx,cy)+a*field.height(x,y)
-
-    # The seam carries each intersection of an original grade plane. On any
-    # additional lattice split, its height is evaluated on that exact plane.
     seams={}
-    for i in range(l//tile,r//tile):
-        for y in (b,t):
-            a=(i*tile,y); c=((i+1)*tile,y)
-            seams['h',a]=[q[0] for q in terrain.edge_points(LineString([a,c]))]
-    for j in range(b//tile,t//tile):
-        for x in (l,r):
-            a=(x,j*tile); c=(x,(j+1)*tile)
-            seams['v',a]=[q[1] for q in terrain.edge_points(LineString([a,c]))]
+    if footprint is not None:
+        kept,protected,height=inner_grades(terrain,field,core,footprint)
+    else:
+        kept=list(_core_facets(terrain,core)); protected=core
+        @lru_cache(None)
+        def height(x,y):
+            cx=min(max(l,x),r); cy=min(max(b,y),t)
+            d=math.hypot(cx-x,cy-y)
+            if not d: return terrain.ground(cx,cy)
+            if d>=spec['collar_m']: return field.height(x,y)
+            a=d/spec['collar_m']; a=a*a*(3-2*a)
+            return (1-a)*terrain.ground(cx,cy)+a*field.height(x,y)
+        for i in range(l//tile,r//tile):
+            for y in (b,t):
+                a=(i*tile,y); c=((i+1)*tile,y)
+                seams['h',a]=[q[0] for q in terrain.edge_points(LineString([a,c]))]
+        for j in range(b//tile,t//tile):
+            for x in (l,r):
+                a=(x,j*tile); c=(x,(j+1)*tile)
+                seams['v',a]=[q[1] for q in terrain.edge_points(LineString([a,c]))]
     faces=[]
     for (i,j),stride in sorted(layout.items()):
         x0,y0=i*tile,j*tile
@@ -195,8 +251,11 @@ def extend(terrain, field):
                     centre=(x+h/2,y+h/2)
                     faces.extend(triangle(centre,p,q,height) for p,q in zip(ring,ring[1:]))
     terrain._replace(kept+faces)
-    terrain.domain=box(*field.bounds); terrain._outline=terrain.domain.boundary
+    terrain.domain=(union_all([core]+[box(i*tile,j*tile,(i+1)*tile,(j+1)*tile)
+                    for i,j in layout]) if 'tile_rows' in spec else box(*field.bounds))
+    terrain._outline=terrain.domain.boundary
     terrain.region=Region(field,layout,faces,core)
+    terrain.region.protected=protected
     return terrain.region
 
 
@@ -204,7 +263,7 @@ def _covered(parts):
     """Actual existing emitted triangle footprints, not a second approximation."""
     geometries=[]
     for part in parts.values():
-        a=np.asarray(part.positions,dtype=float).reshape(-1,3,3)[:,:,:2]
+        a=np.asarray(part.arrays()[0],dtype=float).reshape(-1,3,3)[:,:,:2]
         if not len(a):
             continue
         u,v=a[:,1]-a[:,0],a[:,2]-a[:,0]
@@ -214,7 +273,7 @@ def _covered(parts):
     return union_all(geometries)
 
 
-def context_meshes(terrain, soup, material):
+def context_meshes(terrain, soup, material, *, water_material='water', reserved_surfaces=()):
     """One fill per missing region, containing no overlapping campus base faces."""
     from .ground import TILE_M
     region=terrain.region
@@ -222,7 +281,12 @@ def context_meshes(terrain, soup, material):
     tile=region.field.spec['mesh_tile_m']
     if any(v%TILE_M for v in (l,b,r,t)):
         raise ValueError('protected core must align with ground compiler tile edges')
+    from .mesh import Part, flat
+    wet = getattr(region,'water',None)
+    reserved=union_all(list(reserved_surfaces)+([wet.wet] if wet is not None else []))
+    outer_reserved=reserved.difference(region.core) if not reserved.is_empty else reserved
     parts={}
+    water_parts={}
     def part_for(x,y):
         key=math.floor(x/tile),math.floor(y/tile)
         if key not in parts:
@@ -233,6 +297,8 @@ def context_meshes(terrain, soup, material):
             patch=box(i*TILE_M,j*TILE_M,(i+1)*TILE_M,(j+1)*TILE_M)
             if (i,j) in soup:
                 patch=patch.difference(_covered(soup[i,j]))
+            if not reserved.is_empty:
+                patch=patch.difference(reserved)
             dest=part_for((i+.5)*TILE_M,(j+.5)*TILE_M)
             for p in get_parts(patch):
                 if p.geom_type=='Polygon' and p.area>1e-7:
@@ -240,7 +306,27 @@ def context_meshes(terrain, soup, material):
     for f in region.faces:
         a,b,c=f.points
         part=part_for((a[0]+b[0]+c[0])/3,(a[1]+b[1]+c[1])/3)
-        part.tri(*[(*p,f.height(*p)) for p in f.points],*f.points)
+        if not outer_reserved.is_empty and f.polygon.intersects(outer_reserved):
+            for p in get_parts(f.polygon.difference(outer_reserved)):
+                if p.geom_type=='Polygon' and p.area>1.e-7:
+                    terrain.drape(part,p)
+        else:
+            part.tri(*[(*p,f.height(*p)) for p in f.points],*f.points)
+    if wet is not None:
+        near=union_all([w.visible for w in terrain.waters if w.visible is not None])
+        for level,geom in sorted(wet.by_level.items()):
+            additions=geom.difference(near).difference(union_all(reserved_surfaces))
+            if additions.is_empty: continue
+            x0,y0,x1,y1=additions.bounds
+            for i in range(math.floor(x0/tile),math.ceil(x1/tile)):
+                for j in range(math.floor(y0/tile),math.ceil(y1/tile)):
+                    inside=additions.intersection(box(i*tile,j*tile,(i+1)*tile,(j+1)*tile))
+                    for p in get_parts(inside):
+                        if p.geom_type=='Polygon' and p.area>1.e-7:
+                            flat(water_parts.setdefault((i,j),Part(water_material)),p,level)
+    for (i,j),p in sorted(water_parts.items()):
+        if len(p):
+            yield ((i+.5)*tile,(j+.5)*tile,0.),p
     for (i,j),p in sorted(parts.items()):
         if len(p):
             yield ((i+.5)*tile,(j+.5)*tile,0.),p

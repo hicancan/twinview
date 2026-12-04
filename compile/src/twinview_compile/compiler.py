@@ -249,6 +249,7 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
             palette.meshes.append(mesh_from(part, material_ids[material], palette=True))
     palette_count = len(palette.meshes)
 
+    entry_cuts = ()  # filled by physical-entry ownership when that layer is present
     # 4. eager: ground tiles and every building's coarse mass
     ground = surfaces(layers, local, rules, area, terrain=terrain) + list(courtyard_surfaces(courtyards, rules)) + forecourts + landscape_parts
     linework = {(material,z) for material,_,z in landscape_parts if material != 'asphalt'}
@@ -262,9 +263,10 @@ def compile_scene(*, source, out, layers, forms, origin, crs, local, to_wgs,
     if region := getattr(terrain, 'region', None):
         from .regional_terrain import context_meshes
         land_material = rules['layers']['campuses']
-        for corner, part in context_meshes(terrain, soup, land_material):
+        for corner, part in context_meshes(terrain, soup, land_material,
+                    water_material=rules['layers']['waters'],reserved_surfaces=entry_cuts):
             eager.instances.append(Instance(palette_count + len(eager.meshes), *corner))
-            eager.meshes.append(mesh_from(part, material_ids[land_material], corner))
+            eager.meshes.append(mesh_from(part, material_ids[part.material], corner))
     facade_cuts = defaultdict(list)
     for bid in building_ids:
         if bid not in masses:
