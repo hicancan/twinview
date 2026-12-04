@@ -395,6 +395,14 @@ fn draw_pipe(
         multiview: None,
     })
 }
+pub(crate) struct DeviceStage {
+    device: w::Device,
+    queue: w::Queue,
+    config: Option<w::SurfaceConfiguration>,
+    format: w::TextureFormat,
+    adapter_name: String,
+}
+
 impl Renderer {
     pub async fn create(
         instance: &w::Instance,
@@ -414,27 +422,20 @@ impl Renderer {
         height: u32,
         transparent_sky: bool,
     ) -> Result<(Self, Option<w::SurfaceConfiguration>)> {
-        Self::create_scene(instance,surface,scene,width,height,transparent_sky,None).await
+        let stage = Self::prepare_device(instance,surface,width,height,transparent_sky).await?;
+        Self::create_unprepared_from_device(stage,scene,width,height,transparent_sky).await
     }
 
-    #[cfg(target_arch = "wasm32")]
-    pub(crate) async fn create_prepared(
-        instance: &w::Instance, surface: &w::Surface<'_>, scene: &Scene,
-        width: u32, height: u32, transparent_sky: bool, assets: crate::scene::eager::Assets,
+    pub(crate) async fn create_unprepared_from_device(
+        stage: DeviceStage, scene: &Scene, width: u32, height: u32, transparent_sky: bool,
     ) -> Result<(Self, Option<w::SurfaceConfiguration>)> {
-        Self::create_scene(instance,Some(surface),scene,width,height,transparent_sky,
-            Some((assets.world,assets.night,assets.lake))).await
+        Self::create_scene(stage,scene,width,height,transparent_sky,None).await
     }
 
-    async fn create_scene(
+    pub(crate) async fn prepare_device(
         instance: &w::Instance, surface: Option<&w::Surface<'_>>,
-        scene: &Scene, width: u32, height: u32, transparent_sky: bool,
-        prepared: Option<(Geometry,NightGround,Option<WaterPlane>)>,
-    ) -> Result<(Self, Option<w::SurfaceConfiguration>)> {
-        #[cfg(target_arch = "wasm32")]
-        let mut work = prepared.as_ref().map(|_| crate::browser_startup::Budget::new());
-        #[cfg(target_arch = "wasm32")]
-        if let Some(work) = &work { work.mark("twinview:eager-gpu-start"); }
+        width: u32, height: u32, transparent_sky: bool,
+    ) -> Result<DeviceStage> {
         let ad = instance
             .request_adapter(&w::RequestAdapterOptions {
                 power_preference: w::PowerPreference::HighPerformance,
@@ -465,14 +466,30 @@ impl Renderer {
                 None,
             )
             .await?;
+        if let (Some(s), Some(c)) = (surface, config.as_ref()) { s.configure(&d, c); }
         #[cfg(target_arch = "wasm32")]
-        if let Some(work) = &mut work {
-            work.reset();
-            work.mark("twinview:eager-device-ready");
-        }
-        if let (Some(s), Some(c)) = (surface, config.as_ref()) {
-            s.configure(&d, c);
-        }
+        crate::browser_startup::Budget::new().mark("twinview:eager-device-ready");
+        Ok(DeviceStage { device:d, queue:q, config, format, adapter_name })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) async fn create_prepared(
+        stage: DeviceStage, scene: &Scene,
+        width: u32, height: u32, transparent_sky: bool, assets: crate::scene::eager::Assets,
+    ) -> Result<(Self, Option<w::SurfaceConfiguration>)> {
+        Self::create_scene(stage,scene,width,height,transparent_sky,
+            Some((assets.world,assets.night,assets.lake))).await
+    }
+
+    async fn create_scene(
+        stage: DeviceStage, scene: &Scene, width: u32, height: u32, transparent_sky: bool,
+        prepared: Option<(Geometry,NightGround,Option<WaterPlane>)>,
+    ) -> Result<(Self, Option<w::SurfaceConfiguration>)> {
+        let DeviceStage { device:d,queue:q,config,format,adapter_name } = stage;
+        #[cfg(target_arch = "wasm32")]
+        let mut work = prepared.as_ref().map(|_| crate::browser_startup::Budget::new());
+        #[cfg(target_arch = "wasm32")]
+        if let Some(work) = &work { work.mark("twinview:eager-gpu-start"); }
         let mut mats = [Mat::zeroed(); 64];
         for (j, m) in scene.manifest.materials.iter().enumerate() {
             let b = rgb(&m.base_color)?;

@@ -1,5 +1,5 @@
 //! Cooperative browser startup. Complete the full eager upload before the first real draw.
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
 const BUDGET_MS: f64 = 4.0;
@@ -17,12 +17,16 @@ impl Budget {
         Self { performance, started }
     }
 
-    pub(crate) fn reset(&mut self) {
-        self.started = self.performance.as_ref().map_or(0., web_sys::Performance::now);
-    }
-
     pub(crate) fn mark(&self, name: &str) {
-        if let Some(clock) = &self.performance { let _ = clock.mark(name); }
+        if let Some(clock) = &self.performance {
+            // Older web-sys versions expose mark() behind unstable bindings,
+            // although the browser method itself is standard.
+            if let Ok(value) = js_sys::Reflect::get(clock.as_ref(), &JsValue::from_str("mark")) {
+                if let Some(mark) = value.dyn_ref::<js_sys::Function>() {
+                    let _ = mark.call1(clock.as_ref(), &JsValue::from_str(name));
+                }
+            }
+        }
     }
 
     pub(crate) async fn checkpoint(&mut self) {

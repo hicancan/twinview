@@ -45,36 +45,43 @@ fn check_backend(gl: bool) -> Result<(), JsValue> {
     Ok(())
 }
 
-impl Viewer {
+#[wasm_bindgen]
+pub struct ViewerStartup {
+    surface: wgpu::Surface<'static>,
+    instance: wgpu::Instance,
+    device: crate::gpu::DeviceStage,
+    width: u32,
+    height: u32,
+    gl: bool,
+    transparent: bool,
+}
+
+impl ViewerStartup {
     async fn open(
-        canvas: web_sys::HtmlCanvasElement, scene: Scene,
-        assets: Option<crate::scene::eager::Assets>, gl: bool, transparent_sky: bool,
-    ) -> Result<Viewer, JsValue> {
+        canvas: web_sys::HtmlCanvasElement, gl: bool, transparent: bool,
+    ) -> Result<Self, JsValue> {
         let width = canvas.width().max(1);
         let height = canvas.height().max(1);
-        let inst = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: if gl {
-                wgpu::Backends::GL
-            } else {
-                wgpu::Backends::BROWSER_WEBGPU
-            },
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: if gl { wgpu::Backends::GL } else { wgpu::Backends::BROWSER_WEBGPU },
             ..Default::default()
         });
-        let surface = inst
-            .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
-            .map_err(err)?;
+        let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas)).map_err(err)?;
+        let device = Renderer::prepare_device(&instance,Some(&surface),width,height,transparent)
+            .await.map_err(err)?;
+        Ok(Self { surface,instance,device,width,height,gl,transparent })
+    }
+
+    async fn complete(self, scene: Scene, assets: Option<crate::scene::eager::Assets>) -> Result<Viewer, JsValue> {
+        let Self { surface,instance,device,width,height,gl,transparent } = self;
         let result = if let Some(assets) = assets {
-            Renderer::create_prepared(&inst,&surface,&scene,width,height,transparent_sky,assets).await
+            Renderer::create_prepared(device,&scene,width,height,transparent,assets).await
         } else {
-            Renderer::create_with_alpha(&inst,Some(&surface),&scene,width,height,transparent_sky).await
+            Renderer::create_unprepared_from_device(device,&scene,width,height,transparent).await
         };
         let (renderer, config) = result.map_err(err)?;
-        Ok(Self {
-            surface,
-            instance: inst,
-            gl,
-            renderer,
-            scene,
+        Ok(Viewer {
+            surface, instance, gl, renderer, scene,
             config: config.ok_or_else(|| err("no surface configuration"))?,
             upload: None,
             walking: None,
@@ -84,6 +91,15 @@ impl Viewer {
         })
     }
 }
+
+#[wasm_bindgen]
+impl ViewerStartup {
+    pub async fn finish(self, eager: EagerReceiver) -> Result<Viewer, JsValue> {
+        let (scene, assets) = eager.finish()?;
+        self.complete(scene,Some(assets)).await
+    }
+}
+
 #[wasm_bindgen]
 impl Viewer {
     #[wasm_bindgen(js_name=create)]
@@ -96,7 +112,8 @@ impl Viewer {
     ) -> Result<Viewer, JsValue> {
         check_backend(gl)?;
         let scene = Scene::new(&manifest, &eager).map_err(err)?;
-        Self::open(canvas, scene, None, gl, transparent_sky.unwrap_or(false)).await
+        ViewerStartup::open(canvas, gl, transparent_sky.unwrap_or(false)).await?
+            .complete(scene,None).await
     }
 
     pub async fn create_prepared(
@@ -105,9 +122,17 @@ impl Viewer {
         gl: bool,
         transparent_sky: Option<bool>,
     ) -> Result<Viewer, JsValue> {
+        Self::prepare_device(canvas, gl, transparent_sky).await?.finish(eager).await
+    }
+
+    /// Start the single adapter/device transaction while the Worker bakes.
+    pub async fn prepare_device(
+        canvas: web_sys::HtmlCanvasElement,
+        gl: bool,
+        transparent_sky: Option<bool>,
+    ) -> Result<ViewerStartup, JsValue> {
         check_backend(gl)?;
-        let (scene, assets) = eager.finish()?;
-        Self::open(canvas, scene, Some(assets), gl, transparent_sky.unwrap_or(false)).await
+        ViewerStartup::open(canvas,gl,transparent_sky.unwrap_or(false)).await
     }
 
     pub fn bind_canvas(&mut self, canvas: web_sys::HtmlCanvasElement) -> Result<(), JsValue> {
