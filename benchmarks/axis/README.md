@@ -91,7 +91,7 @@ python benchmarks/axis/report.py --data "$DATA" --route "$OUT/route.json" --out 
   caps the diagnostic visual pass at one chunk per sample, not the timed
   streaming path. Browser probes run on a fresh camera with their own adaptive
   history and fixed step/paint synchronization. Keyframes are separate from the
-  timed pass (browser records bounded stabilization, not a promise that all
+  timed pass (browser checks a short, capped stability window, not a promise that all
   optional tiles were loaded). Browser builds without residency introspection
   only show traffic/chunk-count stability, not a confirmed empty queue.
 - `report.json` records data/route/pose hashes, renderer binary or site hash,

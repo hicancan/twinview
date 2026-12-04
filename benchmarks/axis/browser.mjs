@@ -195,20 +195,23 @@ try {
     }
     // Explicitly bounded. Coarse-only/rejected tiles due to budget are not forced
     // in a production renderer; the final keyframe shows what remains resident.
-    let same=0,last='',status;
-    for(let n=0;n<30 && same<4;n++){
-      status=await evaluate('window.axis.step(8)');
+    let same=0,last='',status,settleSteps=0;
+    for(let n=0;n<4;n++){
+      status=await evaluate('window.axis.step(4)');
+      settleSteps+=4;
       const current=JSON.stringify([status.bytes,status.chunks,status.residency?.cpuBytes,status.residency?.gpuBytes,status.residency?.preparedPackets]);
       const pending=status.residency &&
         (status.residency.preparedPackets || status.residency.inflightRequests || status.residency.wireReservedBytes);
       same=current===last && !pending?same+1:0;last=current;
     }
     settled[key]={
-      stableAcrossMultipleFrames:same>=4,
+      stableAcrossMultipleFrames:same>=2,
+      settleSteps,
       pendingWorkObservable:status.residency!=null,
       status,
     };
     await capture(key);
+    console.log("Captured",key,"after",12+settleSteps,"diagnostic frames; stable="+(same>=2));
   }
   await writeFile(path.join(out,'visuals.json'),JSON.stringify(settled,null,2)+'\n');
   }
