@@ -167,7 +167,9 @@ fn authored_xianlin_gate_and_library_share_one_physical_camera() {
                 viewport,
                 limits,
                 &WalkTarget {
-                    xy: model.local_xy(gate).unwrap(),
+                    xy: model
+                        .local_xy(*waypoints.first().expect("empty physical route"))
+                        .unwrap(),
                     surface: WalkSurface::Outdoors,
                 },
             )
