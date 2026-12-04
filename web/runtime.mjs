@@ -157,7 +157,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
   }
   const detail = detailStream({viewer,reader,manifest,channel,now:env.now,engaged:()=>input?.engaged?.() ?? false,
     onError:e=>{error=e;},onInstall:id=>{
-      if (!detail.residency) legacyLoadedCount++;
+      if (detail.residency?.() == null) legacyLoadedCount++;
       if (firstDetail===null) pendingPresentedIds.add(id);
     }});
   function draw(now, initial = false) {
