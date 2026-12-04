@@ -53,8 +53,10 @@ projected north), `count` (one unless stairs), and distances in metres:
 `run_m`, `rise_m`, `landing_m`, `nosing_m` and `approach_blend_m`. A ramp
 is continuous and has no nosing. Positive U is uphill. The outer edge of the
 threshold form determines the platform end; its opposite, lower end is derived
-from the listed stations. An optional `replace_form` suppresses **only** an
-explicitly superseded coarse solid, not the width reference implicitly.
+from the listed stations. An optional `replace_forms` list suppresses **only** explicitly superseded
+coarse solids (including a mapped stacked cap, if present). Each must be wholly
+inside the width form; adjacent real portals, canopies and rooms are not inferred
+from overlap, and the width reference is not suppressed implicitly.
 
 Approach grading tapers to the surrounding original surface, rejects protected
 building/water overlap, and never opens a door or edits a route. The exterior
