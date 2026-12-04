@@ -13,6 +13,7 @@ pub mod input_xinput;
 pub mod look;
 mod night;
 pub mod overlay;
+pub mod quality;
 mod overlay_gpu;
 mod roof;
 pub mod scene;

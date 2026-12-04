@@ -222,6 +222,7 @@ impl Session {
     }
 
     fn draw(&mut self) -> Result<i32> {
+        let stamp_ms = self.started.elapsed().as_secs_f64() * 1000.;
         self.advance_map()?;
         let frame = match self.surface.get_current_texture() {
             Ok(frame) => frame,
@@ -235,6 +236,7 @@ impl Session {
         if self.frames > 0 {
             self.stream_one()?;
         }
+        self.gpu.observe_frame(stamp_ms);
         let target = frame.texture.create_view(&Default::default());
         self.draws = self.gpu.draw(
             &target,

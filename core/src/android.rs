@@ -228,6 +228,7 @@ impl App {
         Ok(())
     }
     fn frame(&mut self) -> Result<()> {
+        let stamp_ms = self.start.elapsed().as_secs_f64() * 1000.;
         let Some(v) = &mut self.view else {
             return Ok(());
         };
@@ -245,6 +246,7 @@ impl App {
             Err(wgpu::SurfaceError::Timeout) => return Ok(()),
             Err(e) => return Err(e.into()),
         };
+        v.gpu.observe_frame(stamp_ms);
         let target = frame.texture.create_view(&Default::default());
         let draws = v.gpu.draw(
             &target,

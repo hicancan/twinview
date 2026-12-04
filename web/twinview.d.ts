@@ -139,7 +139,20 @@ export interface FrameStats {
   readonly firstFrameMs: number;
   readonly firstDetailMs: number | null;
   readonly viewportCss: readonly [width: number, height: number];
+  /** Internal raster size; does not change CSS, camera projection, or input coordinates. */
   readonly renderSize: readonly [width: number, height: number];
+  readonly presentationSize: readonly [width: number, height: number];
+  /** Render attachments, not total GPU/driver memory. */
+  readonly renderTargetBytes: number | null;
+  /** Measured browser frame arrival interval, independent from CPU build cost. */
+  readonly frameIntervalMs: number | null;
+  readonly frameBuildMs: number | null;
+  /** Nominal presentation deadline; streaming also reserves guard time. */
+  readonly frameBudgetMs: number | null;
+  readonly detailResidency: Readonly<{
+    residentCount: number; cpuBytes: number; gpuBytes: number; evictions: number;
+    rejected: number; wireReservedBytes: number; inflightRequests: number;
+  }> | null;
   readonly sceneTime: string;
   readonly error: string | null;
 }
@@ -155,6 +168,8 @@ export interface AttachOptions {
   cameraLimits?: Partial<CameraLimits>;
   /** Install pointer, wheel, keyboard input. Default true; false leaves input to the caller. */
   interactive?: boolean;
+  /** Enabled by default; disable for fixed-raster comparison captures. */
+  adaptiveResolution?: boolean;
 }
 
 /** A direct walk uses the current surface unless a nonzero level and its building are supplied. */
