@@ -9,6 +9,7 @@ from shapely.ops import substring
 
 from .landmarks import surface_details
 from .mesh import Part, flat
+from .regional_water import water_contour
 from .terrain import DrapedPart, GradeTie, Terrain, Water
 
 TILE_M = 256.
@@ -70,7 +71,7 @@ def level_waters(layers, local, rules, terrain, area):
     for f in layers['waters']:
         key = f['properties']['id']
         spec = authored.get(key)
-        full = local(shape(f['geometry'])).simplify(.25 if spec else .36, preserve_topology=True)
+        full = water_contour(local(shape(f['geometry'])), retaining=bool(spec))
         if key not in terrain.water_m:
             raise ValueError(f'{key}: missing authored water level')
         spot,z = terrain.water_m[key]
