@@ -1,6 +1,6 @@
 //! The browser host calls the same camera and terrain maths as native hosts.
 use super::{err, Viewer};
-use crate::camera::{CameraModel, CameraPose, CameraTransition, TransitionKind, Viewport};
+use crate::camera::{CameraLimits, CameraModel, CameraPose, CameraTransition, TransitionKind, Viewport};
 use serde::{de::DeserializeOwned, Serialize};
 use wasm_bindgen::prelude::*;
 
@@ -48,6 +48,23 @@ impl Viewer {
                 .map_err(err)?,
         )
     }
+    pub fn map_clearance(&self, request: &str) -> Result<String, JsValue> {
+        #[derive(serde::Deserialize)]
+        struct Request {
+            pose: CameraPose,
+            limits: CameraLimits,
+            clearance_m: f64,
+            width: f64,
+            height: f64,
+            render_width: u32,
+            render_height: u32,
+        }
+        let r = parse::<Request>(request)?;
+        let model = CameraModel::from_scene(&self.scene).map_err(err)?;
+        let vp = viewport(r.width, r.height, r.render_width, r.render_height);
+        encode(&model.pose_at_clearance(r.pose, vp, r.limits, r.clearance_m).map_err(err)?)
+    }
+
     pub fn map_height(&self, lng: f64, lat: f64) -> Result<Option<f64>, JsValue> {
         Ok(CameraModel::from_scene(&self.scene)
             .map_err(err)?

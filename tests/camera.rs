@@ -355,3 +355,32 @@ fn compiler_eager_has_real_negative_grade_water_and_pick_rays() {
         hit[2]
     );
 }
+
+#[test]
+fn physical_clearance_matches_the_same_lens_and_rejects_uncovered_centers() {
+    let terrain = Terrain::from_triangles([
+        [[-100., -100., -12.], [100., -100., -12.], [100., 100., -12.]],
+        [[-100., -100., -12.], [100., 100., -12.], [-100., 100., -12.]],
+    ]);
+    let model = CameraModel::new([500_000., 0.], &terrain).unwrap();
+    let base = CameraPose {
+        center: [117., 0.], zoom: 17., pitch: 80., bearing: 20.,
+        padding: CameraPadding::default(),
+    };
+    let limits = CameraLimits::default();
+    for [w, h, rw, rh] in [[800, 640, 800, 640], [800, 640, 1200, 960], [1200, 900, 1200, 900]] {
+        let viewport = Viewport { width: w.into(), height: h.into(), render_width: rw, render_height: rh };
+        for height in [1.6, 30., 500.] {
+            let pose = model.pose_at_clearance(base, viewport, limits, height).unwrap();
+            let camera = model.scene_camera(&pose, viewport).unwrap();
+            assert_eq!(pose.pitch, 80.);
+            assert!((f64::from(camera.position[2]) + 12. - height).abs() < 0.00003);
+        }
+    }
+    let viewport = Viewport::pixels(800, 640);
+    let outside = CameraPose { center: [117., 1.], ..base };
+    assert!(model.pose_at_clearance(outside, viewport, limits, 1.6).is_err());
+    let restrictive = CameraLimits { max_zoom: 17., ..limits };
+    assert!(model.pose_at_clearance(base, viewport, restrictive, 1.6).is_err());
+    assert!(model.pose_at_clearance(base, viewport, limits, f64::NAN).is_err());
+}

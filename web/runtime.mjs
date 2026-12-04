@@ -74,6 +74,7 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
       if (walking && source !== 'walking') walking.camera=null;
     },
     walkActive:()=>walking !== null,
+    airNavigation:()=>walking?.airNavigation ?? false,
     walkWeight:()=>walking
       ? viewer.walk_weight(JSON.stringify(camera.walkingView(measure()))) : undefined,
     walkInput:frame=>{
@@ -116,7 +117,8 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
     walking.camera=JSON.stringify(result.camera);
     sceneJSON=null;
     const active = intent.active || ['walking','passage'].includes(result.progress.phase)
-      || intent.walk.moveAxis.some(x=>x!==0) || intent.walk.lookDegrees.some(x=>x!==0);
+      || intent.walk.moveAxis.some(x=>x!==0) || intent.walk.lookDegrees.some(x=>x!==0)
+      || (walking.airNavigation && intent.travelAxis?.some(x=>x!==0));
     camera.adoptWalk(result.pose,active);
     if (intent.walk.groundTap && active) routesActive=true;
     return result;
@@ -244,11 +246,26 @@ export function createRuntime({canvas,viewer,manifest,reader,transport,variant,b
         encoded(sources.entities,'entities.json'), encoded(sources.model,'model.json'), encoded(sources.network,'network.json (Wayfind graph/2)'),
         JSON.stringify({settings:sources.settings,doors:sources.doors,start:sources.start}),
       ));
-      walking={clock:null,camera:null,last:null};
+      walking={clock:null,camera:null,last:null,airNavigation:sources.settings?.airNavigation === true};
       camera.cancelWalkMotion();
       if (sources.start) camera.api.jumpTo({center:sources.start.position});
       walkInput=null; sceneJSON=null;
       return Object.freeze(result);
+    },
+    spawnAt(target) {
+      verify();
+      if (!walking) throw Error('No authored walking world');
+      if (camera.hasWalkMotion()) throw Error('Cancel the pending route start before spawning');
+      const value = Array.isArray(target) ? {position:target} : target;
+      const {limits,...view} = camera.walkingView(measure());
+      const pose = viewer.spawn_walk(JSON.stringify({view,limits,target:value}));
+      if (pose == null) return false;
+      walking.clock=null;
+      walking.camera=null;
+      walkInput=null;
+      sceneJSON=null;
+      camera.api.setCamera(JSON.parse(pose));
+      return true;
     },
     walkTo(target) {
       verify();

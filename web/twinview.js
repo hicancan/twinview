@@ -17,12 +17,13 @@ function sizeFor(canvas) {
 
 /** Mount a reusable campus map. Disable built-in input for externally driven views. */
 export async function attach(canvas, {manifestUrl,packUrl,transparentSky = false,interactive = true,
-  camera,cameraLimits} = {}) {
+  camera,cameraLimits,walkWorld,spawn} = {}) {
   if (!canvas?.ownerDocument || canvas.tagName !== 'CANVAS') throw new TypeError('expected an HTMLCanvasElement');
   if (inUse.has(canvas)) throw Error('This canvas already has a twinview renderer');
   if (!manifestUrl || !packUrl) throw new TypeError('manifestUrl and packUrl are required');
   if (typeof transparentSky !== 'boolean') throw new TypeError('transparentSky must be a boolean');
   if (typeof interactive !== 'boolean') throw new TypeError('interactive must be a boolean');
+  if (spawn !== undefined && walkWorld == null) throw new TypeError('spawn needs an authored walkWorld');
   if (location.protocol === 'file:') throw Error('Use HTTPS or localhost, not a local index.html file');
   const epoch = performance.now(), abort = new AbortController();
   const transport = {bytes:0,requests:0,mode:null};
@@ -88,6 +89,10 @@ export async function attach(canvas, {manifestUrl,packUrl,transparentSky = false
           return () => document.removeEventListener('visibilitychange',listener);
         },
         report:e=>window.reportError ? window.reportError(e) : console.error(e)}});
+    if (walkWorld !== undefined) active.api.setWalkWorld(walkWorld);
+    if (spawn !== undefined && !active.api.spawnAt(spawn)) {
+      throw Error('Spawn lacks a verified dry or authored floor stance');
+    }
     active.initial();
     const context = canvas.getContext(backend === 'WebGPU' ? 'webgpu' : 'webgl2');
     const queue = backend === 'WebGPU' && context?.getConfiguration?.()?.device?.queue;

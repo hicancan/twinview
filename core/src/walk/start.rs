@@ -95,7 +95,7 @@ impl WalkController {
                     self.settings.body_radius_m,
                 )
             });
-        self.camera_with_support(model, pose, viewport, foot, None)
+        self.camera_with_support(world, model, pose, viewport, foot, None)
     }
 
     /// Complete the explicit camera movement once. No contact or route is

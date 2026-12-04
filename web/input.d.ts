@@ -42,6 +42,8 @@ export interface JoystickSample {
 export interface InputFrame {
   map: readonly MapInputAction[];
   walk: WalkInput;
+  /** Unweighted WASD/controller intent used by opted-in air navigation; omitted when neutral. */
+  travelAxis?: StickAxes;
   /** Numeric coordinates only; the host draws any control. */
   joystick: JoystickSample | null;
   active: boolean;

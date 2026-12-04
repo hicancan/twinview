@@ -32,7 +32,12 @@ export interface CameraLimits {
 }
 export type PaddingOptions = number | Partial<CameraPadding>;
 export type CameraUpdate = Omit<Partial<Camera>, 'padding'> & {padding?: PaddingOptions};
-export type CameraAnimation = CameraUpdate & {
+/** Metric height at the ground anchor; use zoom or height, not both. */
+export type CameraDestination = CameraUpdate | (Omit<CameraUpdate, 'zoom'> & {
+  zoom?: never;
+  readonly heightAboveGroundM: number;
+});
+export type CameraAnimation = CameraDestination & {
   /** Milliseconds. 0 jumps. Default 500 for easeTo, path-dependent for flyTo. */
   duration?: number;
   /** Positive flyTo zoom curve, default 1.42. Larger values fly wider. */
@@ -153,6 +158,10 @@ export interface AttachOptions {
   camera?: CameraUpdate;
   /** Partial camera limits. Defaults: zoom -2..28, pitch 0..85. */
   cameraLimits?: Partial<CameraLimits>;
+  /** Authored walking sources loaded before the first frame. */
+  walkWorld?: WalkWorldSources;
+  /** Require a verified stance at eye height before presenting the first frame. */
+  spawn?: WalkTarget | LngLat;
   /** Install pointer, wheel, keyboard input. Default true; false leaves input to the caller. */
   interactive?: boolean;
 }
@@ -173,7 +182,7 @@ export interface WalkStart {
   readonly support: WalkSurface;
   readonly offsetM: number;
 }
-export type WalkStartAnimation = Omit<CameraAnimation, 'center' | 'curve'>;
+export type WalkStartAnimation = Omit<CameraAnimation, 'center' | 'curve'> & {heightAboveGroundM?: number};
 export interface WalkSettings {
   eyeHeightM?: number;
   mapHeightM?: number;
@@ -181,6 +190,8 @@ export interface WalkSettings {
   bodyRadiusM?: number;
   speedMS?: number;
   boostMS?: number;
+  /** Opt in to continuous speed scaling from near-ground WASD/controller movement to aerial travel. */
+  airNavigation?: boolean;
   accelerationMS2?: number;
   brakingMS2?: number;
   lookTimeS?: number;
@@ -265,6 +276,8 @@ export interface Twinview {
   /** Supply authored support. No mode is set; zooming lowers the single camera. */
   setWalkWorld(sources: WalkWorldSources): WalkWorldInfo;
   setWalkWorld(sources: null): null;
+  /** Place at eye height on verified support; false if that stance is unavailable. */
+  spawnAt(target: WalkTarget | LngLat): boolean;
   /** Return false if a direct walk would cross a wall or unsupported surface. */
   walkTo(target: WalkTarget | LngLat): boolean;
   /** Follow from the existing physical position; never relocate to the route origin. */
@@ -288,7 +301,9 @@ export interface Twinview {
   setCamera(camera: Camera): void;
   getCamera(): Camera;
   /** Update only the supplied fields. Padding is persistent; pass 0 to reset. */
-  jumpTo(camera: CameraUpdate): void;
+  jumpTo(camera: CameraDestination): void;
+  /** Resolve a metric ground-anchor height into a viewport-specific pose without moving. */
+  cameraAtHeight(heightAboveGroundM: number, camera?: Omit<CameraUpdate, 'zoom'>): Camera;
   easeTo(camera: CameraAnimation): void;
   flyTo(camera: CameraAnimation): void;
   /** End animation and inertia at the current view and emit moveend once if moving. */
