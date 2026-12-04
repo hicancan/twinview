@@ -3,7 +3,7 @@ import test from 'node:test';
 import {createCameraController} from '../web/camera-controller.mjs';
 
 const base = {center:[118.932,32.11],zoom:16,bearing:-24,pitch:42};
-function fixture({reduced=false} = {}) {
+function fixture({reduced=false, unlimited=false} = {}) {
   const calls=[];
   let now=10;
   const viewer={
@@ -23,10 +23,15 @@ function fixture({reduced=false} = {}) {
       return JSON.stringify(r.to);
     },
     map_height: (lng,lat)=>lng > 120 ? undefined : -13,
+    map_clearance: json=>{
+      const r=JSON.parse(json);calls.push(['clearance',r]);
+      if(r.pose.center[0]>120)throw Error('no packed ground');
+      return JSON.stringify({...r.pose,zoom:r.clearance_m===500?17:24});
+    },
     map_unproject: (model,w,h,x,y,z)=>JSON.stringify([base.center[0],base.center[1],z ?? -13]),
   };
   const size={cssW:800,cssH:600,pxW:1200,pxH:900};
-  const make=createCameraController({initial:base,cameraLimits:{minZoom:13.5,maxZoom:21,maxPitch:72},viewer,
+  const make=createCameraController({initial:base,cameraLimits:unlimited?undefined:{minZoom:13.5,maxZoom:21,maxPitch:72},viewer,
     verify:()=>{},changed:()=>calls.push(['changed']),size:()=>size,
     prepared:()=>({model:'camera',size}),presented:()=>[...base.center,-13],
     refresh:()=>calls.push(['resize']),now:()=>now,reducedMotion:()=>reduced,report:e=>assert.fail(e)});
@@ -97,4 +102,22 @@ test('reduced motion still honors essential camera animations',()=>{
   const {api,calls}=fixture({reduced:true});
   api.flyTo({zoom:18,duration:700});assert.equal(api.getZoom(),18);assert.equal(calls.length,1);
   api.easeTo({bearing:35,duration:700,essential:true});assert.equal(calls.at(-1)[0],'motion');
+});
+
+test('height is resolved before moving; explicit flights carry one destination and permit steep pitch',()=>{
+  const {api,calls,advance}=fixture({unlimited:true});
+  assert.equal(api.getMaxPitch(),85);
+  assert.equal(api.cameraAtHeight(500,{pitch:80}).pitch,80);
+  assert.deepEqual(api.getCamera(),base);
+  assert.equal(calls.at(-1)[1].clearance_m,500);
+  assert.equal(calls.at(-1)[1].height,600);
+  assert.throws(()=>api.flyTo({zoom:18,heightAboveGroundM:500}),/not both/);
+  assert.throws(()=>api.jumpTo({heightAboveGroundM:-1}),RangeError);
+  assert.throws(()=>api.flyTo({center:[121,30],heightAboveGroundM:500}),/no packed ground/);
+  assert.deepEqual(api.getCamera(),base);
+  api.flyTo({center:[118.93,32.115],heightAboveGroundM:500,pitch:0,duration:160});
+  assert.equal(calls.at(-1)[1].to.zoom,17);
+  assert.equal(calls.at(-1)[1].to.pitch,0);
+  advance(160);
+  assert.deepEqual(api.getCamera(),{...base,center:[118.93,32.115],zoom:17,pitch:0});
 });

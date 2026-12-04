@@ -19,6 +19,13 @@ test('opt-in walking draws one camera and consumes each H2 transform once',()=>{
       world=true;return '{"floors":1,"usablePassages":2,"heldPassages":0}';
     },
     clear_walk:()=>{ world=false; },
+    spawn_walk:json=>{
+      const {view, target, limits}=JSON.parse(json);
+      assert.equal(limits.maxPitch,85);
+      if(target.position[0]!==initial[0])return undefined;
+      accepted.push(['spawnAt',target]);
+      return JSON.stringify({...view.pose,center:target.position,zoom:28});
+    },
     walk_weight:json=>{assert.equal(JSON.parse(json).renderWidth,720);return 1;},
     walk_to:json=>{accepted.push(['walkTo',JSON.parse(json)]);return true;},
     follow_route:(json,style)=>accepted.push(['follow',JSON.parse(json),JSON.parse(style)]),
@@ -77,5 +84,14 @@ test('opt-in walking draws one camera and consumes each H2 transform once',()=>{
   assert.throws(()=>api.setWalkWorld({entities:[],indoor:{},network:{}}),/model.json, not indoor/);
   assert.throws(()=>api.setWalkWorld({entities:[],network:{}}),/expected model.json JSON/);
   assert.deepEqual(accepted.map(a=>a[0]),['walkTo','follow','stop']);
+  api.setWalkWorld({entities:[{id:'example',kind:'campus'}],model:{campus:'example',buildings:[],floors:{}},
+    network:{format:'wayfind-graph/2'},start:{position:initial},settings:{airNavigation:true}});
+  const before = api.getCamera();
+  assert.equal(api.spawnAt([initial[0]+.01,initial[1]]),false);
+  assert.deepEqual(api.getCamera(),before);
+  assert.equal(api.spawnAt(initial),true);
+  assert.deepEqual(api.getCenter(),initial);
+  assert.equal(api.getZoom(),28);
+  assert.equal(bridge.airNavigation(),true);
   api.dispose();
 });

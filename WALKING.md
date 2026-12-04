@@ -29,6 +29,25 @@ scene.walkTo(destination); // false if not a direct, continuously supported walk
 scene.follow(route.path);  // existing Wayfind path from the current physical foot
 ```
 
+For a world traversal with authored spawn data, configure
+`settings: {airNavigation: true}` and call
+`scene.spawnAt({position: gateLngLat, level: 0})`. It sets the *same* camera
+and physical foot to eye height on a verified dry stance. A failed stance returns
+`false` and does not relocate. Coordinates belong to the authored world; the
+kernel does not special-case a campus. To spawn on the eager first frame, pass
+`walkWorld` and `spawn` to `attach`. Without an explicit level, spawn
+targets outdoors (unlike `walkTo`, which defaults to current support).
+
+Use `scene.flyTo({center: libraryLngLat, heightAboveGroundM: 500, pitch: 0})`
+to fly to a measured height above the current packed ground at that center.
+WASD or a controller's movement is scaled continuously with height, from 1.5 m/s at eye
+height to approximately 45.6 m/s at 500 m in the default tuning. Ground
+movement remains swept against walls, voids and non-walkable terrain; at
+map height the airborne camera can move across covered terrain and its
+lens stays above the packed surface. This models terrain, not airborne
+collision against volumetric roofs or foliage. Map gestures and the older
+opt-in walking inputs retain their existing behavior with the setting off.
+
 The publication fields used by walking are:
 
 - `entities.json`: the normal public array. Exact `id` values are not rewritten.

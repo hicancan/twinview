@@ -268,11 +268,12 @@ impl<'s> CameraModel<'s> {
         unutm(DVec2::from_array(point) + self.origin)
     }
     pub fn ground_height(&self, center: LngLat) -> Option<f64> {
-        self.terrain.height(self.local_xy(center)?)
+        self.ground_height_local(self.local_xy(center)?)
     }
-    pub fn scene_camera(&self, pose: &CameraPose, viewport: Viewport) -> Result<Camera> {
-        viewport.check()?;
-        let pose = pose.updated(CameraUpdate::default(), ABSOLUTE)?;
+    pub(crate) fn ground_height_local(&self, xy: [f64; 2]) -> Option<f64> {
+        self.terrain.height(xy)
+    }
+    fn orbit_geometry(pose: CameraPose, viewport: Viewport) -> (DVec2, f64, f64) {
         let [lng, lat] = pose.center;
         let point = utm(pose.center);
         let e = utm([lng + DELTA_DEG, lat]) - point;
@@ -282,8 +283,43 @@ impl<'s> CameraModel<'s> {
         let m_lat = n.length() * lat.to_radians().cos() / DELTA_DEG.to_radians();
         let meter_per_pixel = (m_lon * m_lat).sqrt() * TAU / (512. * pose.zoom.exp2());
         let az = -pose.bearing.to_radians() - n.x.atan2(n.y);
-        let pitch = pose.pitch.to_radians();
         let radius = meter_per_pixel * viewport.height / (2. * HALF_FOV_TAN);
+        (point, az, radius)
+    }
+
+    /// Set an orbit clearance in metres above packed ground at the pose center.
+    /// Uses the same scale and lens as scene_camera. Does not fabricate a
+    /// ground elevation for an uncovered target or clamp an impossible height.
+    pub fn pose_at_clearance(
+        &self,
+        pose: CameraPose,
+        viewport: Viewport,
+        limits: CameraLimits,
+        clearance_m: f64,
+    ) -> Result<CameraPose> {
+        viewport.check()?;
+        ensure!(
+            clearance_m.is_finite() && clearance_m > 0.,
+            "camera clearance must be finite and positive"
+        );
+        let pose = pose.updated(CameraUpdate::default(), limits)?;
+        self.ground_height(pose.center)
+            .context("camera clearance requires packed ground at its center")?;
+        let (_, _, radius) = Self::orbit_geometry(pose, viewport);
+        let original_clearance = radius * pose.pitch.to_radians().cos();
+        let zoom = pose.zoom + (original_clearance / clearance_m).log2();
+        ensure!(
+            zoom >= limits.min_zoom - 1e-9 && zoom <= limits.max_zoom + 1e-9,
+            "camera clearance outside host zoom limits"
+        );
+        pose.updated(CameraUpdate { zoom: Some(zoom), ..Default::default() }, limits)
+    }
+
+    pub fn scene_camera(&self, pose: &CameraPose, viewport: Viewport) -> Result<Camera> {
+        viewport.check()?;
+        let pose = pose.updated(CameraUpdate::default(), ABSOLUTE)?;
+        let (point, az, radius) = Self::orbit_geometry(pose, viewport);
+        let pitch = pose.pitch.to_radians();
         let location = point - self.origin;
         let z = self.terrain.height(location.to_array()).unwrap_or(0.);
         let target = DVec3::new(location.x, location.y, z);

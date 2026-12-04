@@ -341,12 +341,20 @@ pub struct JoystickSample {
 pub struct InputFrame {
     pub map: Vec<MapAction>,
     pub walk: WalkInput,
+    /// Unweighted WASD/controller travel intent; arrows and touch retain map semantics.
+    /// Only a host opting into continuous ground/air navigation consumes it.
+    #[serde(default, skip_serializing_if = "zero_travel")]
+    pub travel_axis: [f64; 2],
     pub joystick: Option<JoystickSample>,
     pub active: bool,
     /// A capture/replay may contain samples scheduled after this frame.
     pub pending: bool,
     /// New user input should interrupt the current animation once.
     pub interrupted: bool,
+}
+
+fn zero_travel(v: &[f64; 2]) -> bool {
+    *v == [0., 0.]
 }
 
 #[derive(Clone, Copy)]
@@ -1043,18 +1051,26 @@ impl InputController {
     }
     fn walk_frame(&self, context: InputContext, dt: f64, out: &mut InputFrame) {
         let w = context.first_person_weight;
+        let key = |a| f64::from(self.keys.contains(&a));
+        let pad = dead_zone(
+            self.controller.move_axis,
+            self.settings.gamepad_move_dead_zone,
+            self.settings.gamepad_response,
+        );
+        let keyboard = DVec2::new(
+            key(Key::KeyD) - key(Key::KeyA),
+            key(Key::KeyW) - key(Key::KeyS),
+        );
+        out.travel_axis = unit(keyboard + pad + self.virtual_stick.move_axis).to_array();
+        let boost = self.shifted() || self.controller.boost || self.virtual_stick.boost;
         if w <= 0. {
+            out.walk.boost = boost && out.travel_axis != [0., 0.];
             return;
         }
         let k = |a, b| f64::from(self.keys.contains(&a) || self.keys.contains(&b));
         let keys = DVec2::new(
             k(Key::KeyD, Key::ArrowRight) - k(Key::KeyA, Key::ArrowLeft),
             k(Key::KeyW, Key::ArrowUp) - k(Key::KeyS, Key::ArrowDown),
-        );
-        let pad = dead_zone(
-            self.controller.move_axis,
-            self.settings.gamepad_move_dead_zone,
-            self.settings.gamepad_response,
         );
         let pad_look = dead_zone(
             self.controller.look_axis,
@@ -1080,7 +1096,7 @@ impl InputController {
             }
         }
         out.walk.move_axis = (unit(axes) * w).to_array();
-        out.walk.boost = self.shifted() || self.controller.boost || self.virtual_stick.boost;
+        out.walk.boost = boost;
         add_look(
             out,
             pad_look * (dt / 1000.) * self.settings.gamepad_look_deg_s * w,

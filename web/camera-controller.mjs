@@ -55,7 +55,7 @@ function checkLngLat(point) {
 }
 
 export function createCameraController({initial, camera, cameraLimits, viewer, verify, changed,
-  size, prepared, refresh, presented, now, reducedMotion, report, walkInput, walkWeight, walkActive}) {
+  size, prepared, refresh, presented, now, reducedMotion, report, walkInput, walkWeight, walkActive, airNavigation}) {
   let limits = boundedLimits(cameraLimits ?? {},hard);
   let current = updated(initial,camera ?? {},limits), motion = null, moving = false, input = null;
   const listeners = {move:new Set(), moveend:new Set(), click:new Set()};
@@ -106,8 +106,18 @@ export function createCameraController({initial, camera, cameraLimits, viewer, v
     apply(to);
     ended();
   }
+  function resolve(update) {
+    const pose = updated(current,update,limits);
+    if (update.heightAboveGroundM === undefined) return pose;
+    if (update.zoom !== undefined) throw new TypeError('specify either zoom or heightAboveGroundM, not both');
+    const clearance_m = finite(update.heightAboveGroundM,'heightAboveGroundM');
+    if (clearance_m <= 0) throw new RangeError('heightAboveGroundM must be positive');
+    return updated({...pose,padding:undefined},JSON.parse(viewer.map_clearance(JSON.stringify({
+      pose,limits,clearance_m,...viewport(size()),
+    }))),limits);
+  }
   function start(update, fly, walkStart = null) {
-    const target = updated(current,update,limits);
+    const target = resolve(update);
     const duration = update.duration === undefined ? undefined : finite(update.duration,'duration');
     const curve = update.curve === undefined ? 1.42 : finite(update.curve,'curve');
     if (duration < 0 || curve <= 0) throw new RangeError('duration must be nonnegative and curve positive');
@@ -151,7 +161,7 @@ export function createCameraController({initial, camera, cameraLimits, viewer, v
   }
 
   const api = {
-    jumpTo(update) { verify(); immediate(updated(current,update,limits)); },
+    jumpTo(update) { verify(); immediate(resolve(update)); },
     easeTo(update) { verify(); start(update,false); },
     flyTo(update) { verify(); start(update,true); },
     stop() { verify(); stop(); },
@@ -162,6 +172,10 @@ export function createCameraController({initial, camera, cameraLimits, viewer, v
       immediate(updated({...current,padding:undefined},value,limits));
     },
     getCamera() { verify(); return copy(current); },
+    cameraAtHeight(heightAboveGroundM, update = {}) {
+      verify();
+      return copy(resolve({...update,heightAboveGroundM}));
+    },
     getCenter() { verify(); return [...current.center]; },
     getZoom() { verify(); return current.zoom; },
     getBearing() { verify(); return current.bearing; },
@@ -225,7 +239,7 @@ export function createCameraController({initial, camera, cameraLimits, viewer, v
     bind(bindInput) {
       input = bindInput?.({
         read:()=>current, apply:adjusted, interrupt, end:()=>{if (!motion && !walkActive?.()) ended();},
-        walkInput, walkWeight, walkActive,
+        walkInput, walkWeight, walkActive, airNavigation,
         click: (x,y,originalEvent) => emit('click',{point:{x,y},lngLat:presented(x,y),originalEvent}),
       });
       return input;

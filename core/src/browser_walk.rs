@@ -135,6 +135,30 @@ impl Viewer {
         Ok(summary.to_string())
     }
 
+    pub fn spawn_walk(&mut self, request: &str) -> Result<Option<String>, JsValue> {
+        #[derive(Deserialize)]
+        struct Spawn {
+            view: View,
+            limits: CameraLimits,
+            target: Target,
+        }
+        let r: Spawn = parse(request)?;
+        let walk = self.walking.as_mut().ok_or_else(|| err("no authored walking world"))?;
+        let model = CameraModel::from_scene(&self.scene).map_err(err)?;
+        let target = r.target.resolve(&model, None).map_err(err)?;
+        let pose = walk.controller.spawn_at(
+            &walk.world, &model, r.view.pose, r.view.viewport(), r.limits, &target,
+        ).map_err(err)?;
+        let Some(pose) = pose else { return Ok(None); };
+        walk.pending = None;
+        walk.start = None;
+        if walk.owns_guide {
+            self.renderer.set_walk_guide(&self.scene, None, None).map_err(err)?;
+            walk.owns_guide = false;
+        }
+        serde_json::to_string(&pose).map(Some).map_err(err)
+    }
+
     pub fn clear_walk(&mut self) -> Result<(), JsValue> {
         if self.walking.take().is_some_and(|w| w.owns_guide) {
             self.renderer

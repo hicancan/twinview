@@ -609,3 +609,124 @@ fn unsupported_map_focus_cannot_lower_the_walking_camera_into_water() {
     assert!(output.foot_m.is_none() && output.first_person_weight == 0.);
     assert!(output.camera.position[2] >= 13.99);
 }
+
+#[test]
+fn real_spawn_and_air_travel_use_one_camera_with_a_metric_clearance() {
+    let area = || Terrain::from_triangles(slab([-200., 200.], [-200., 200.], [0., 20.]));
+    let terrain = area();
+    let world = WalkWorld::new(area(), WalkSite {
+        walls: vec![rect([2., -15.], [3., 15.])],
+        ..WalkSite::default()
+    }).unwrap();
+    let model = CameraModel::new([500_000., 0.], &terrain).unwrap();
+    let mut walk = WalkController::new(WalkSettings {
+        air_navigation: true,
+        ..WalkSettings::default()
+    }).unwrap();
+    let viewport = Viewport::pixels(960, 540);
+    let limits = CameraLimits::default();
+    let view = CameraPose {
+        center: [117., 0.], pitch: 83., zoom: 17., bearing: 0.,
+        padding: CameraPadding::default(),
+    };
+    let mut pose = walk.spawn_at(&world, &model, view, viewport, limits, &dry([0., 0.]))
+        .unwrap().unwrap();
+    assert!(walk.spawn_at(&world, &model, view, viewport, limits, &dry([2.5, 0.]))
+        .unwrap().is_none());
+    let step = |walk: &mut WalkController, pose, input: &InputFrame| {
+        walk.input(&world, &model, pose, viewport, limits, input, 1. / 60.).unwrap()
+    };
+    let neutral = InputFrame::default();
+    let eye = step(&mut walk, pose, &neutral);
+    assert!((eye.eye_over_support_m - 1.6).abs() < 2e-6);
+    assert!(eye.foot_m.unwrap()[0].abs() < 0.001);
+    let facing = glam::Quat::from_array(eye.camera.quaternion) * glam::Vec3::NEG_Z;
+    assert!(facing.z.abs() < 1e-6, "{facing:?}");
+
+    let east = InputFrame { travel_axis: [1., 0.], ..neutral.clone() };
+    for _ in 0..180 {
+        pose = step(&mut walk, pose, &east).pose;
+    }
+    let blocked = step(&mut walk, pose, &neutral);
+    assert!((1.70..1.77).contains(&blocked.foot_m.unwrap()[0]));
+
+    let high = model.pose_at_clearance(CameraPose { pitch: 0., ..pose }, viewport, limits, 500.).unwrap();
+    let mut high_pose = high;
+    for _ in 0..60 {
+        high_pose = step(&mut walk, high_pose, &east).pose;
+    }
+    let flown = step(&mut walk, high_pose, &east);
+    assert!(flown.foot_m.is_none());
+    assert!((38.0..44.0).contains(&model.local_xy(flown.pose.center).unwrap()[0]));
+    let last = step(&mut walk, flown.pose, &east);
+    let cruise = 60. * (model.local_xy(last.pose.center).unwrap()[0]
+        - model.local_xy(flown.pose.center).unwrap()[0]);
+    assert!((44.0..48.0).contains(&cruise), "{cruise}");
+    assert!((flown.eye_over_support_m - 500.).abs() < 0.0001);
+
+    // An external destination is respected at eye height instead of being
+    // silently dragged back to the last physical stance.
+    let dest = model.lng_lat([7., 4.]).unwrap();
+    let low = model.pose_at_clearance(CameraPose {center: dest, ..pose}, viewport, limits, 1.6).unwrap();
+    let landed = step(&mut walk, low, &neutral);
+    let [x, y, _] = landed.foot_m.unwrap();
+    assert!((x - 7.).abs() < 0.001 && (y - 4.).abs() < 0.001);
+    let tiny = model.lng_lat([7.01, 4.]).unwrap();
+    let landed = step(&mut walk, CameraPose { center: tiny, ..landed.pose }, &neutral);
+    assert!((landed.foot_m.unwrap()[0] - 7.01).abs() < 0.0001);
+}
+
+#[test]
+fn oblique_eye_stays_above_the_actual_uphill_triangle_not_just_its_anchor() {
+    let area = || Terrain::from_triangles(slab([-60., 60.], [-60., 60.], [100., 0.]));
+    let terrain = area();
+    let world = WalkWorld::new(area(), WalkSite::default()).unwrap();
+    let model = CameraModel::new([500_000., 0.], &terrain).unwrap();
+    let mut walk = WalkController::new(WalkSettings::default()).unwrap();
+    let viewport = Viewport::pixels(960, 540);
+    let limits = CameraLimits::default();
+    let view = CameraPose {
+        center: [117., 0.], pitch: 76., zoom: 17., bearing: 90.,
+        padding: CameraPadding::default(),
+    };
+    let pose = model.pose_at_clearance(view, viewport, limits, 14.).unwrap();
+    let uncorrected = model.scene_camera(&pose, viewport).unwrap();
+    let frame = walk.input(&world, &model, pose, viewport, limits, &InputFrame::default(), 1./60.).unwrap();
+    let [x, y, z] = frame.camera.position.map(f64::from);
+    let point = model.lng_lat([x, y]).unwrap();
+    assert!(f64::from(uncorrected.position[2]) < model.ground_height(point).unwrap());
+    assert!(z >= model.ground_height(point).unwrap() + 1.59999);
+}
+
+
+#[test]
+fn held_motion_does_not_jump_at_the_air_transition() {
+    let terrain = flat();
+    let world = WalkWorld::new(flat(), WalkSite::default()).unwrap();
+    let model = CameraModel::new([500_000., 0.], &terrain).unwrap();
+    let mut walk = WalkController::new(WalkSettings { air_navigation: true, ..WalkSettings::default() }).unwrap();
+    let viewport = Viewport::pixels(960, 540);
+    let limits = CameraLimits::default();
+    let base = CameraPose {
+        center: [117., 0.], pitch: 0., zoom: 17., bearing: 0.,
+        padding: CameraPadding::default(),
+    };
+    let mut pose = model.pose_at_clearance(base, viewport, limits, 13.99).unwrap();
+    let east = InputFrame {travel_axis: [1., 0.], ..InputFrame::default()};
+    let step = |walk: &mut WalkController, pose| {
+        walk.input(&world, &model, pose, viewport, limits, &east, 1. / 60.).unwrap()
+    };
+    // Stabilize at the near-ground speed before crossing the blend end.
+    for _ in 0..80 {
+        pose = step(&mut walk, pose).pose;
+    }
+    let before = model.local_xy(pose.center).unwrap()[0];
+    let last = step(&mut walk, pose);
+    let last_x = model.local_xy(last.pose.center).unwrap()[0];
+    let high = model.pose_at_clearance(last.pose, viewport, limits, 14.01).unwrap();
+    let first = step(&mut walk, high);
+    let first_x = model.local_xy(first.pose.center).unwrap()[0];
+    assert!(last.foot_m.is_some() && first.foot_m.is_none());
+    assert!((last_x - before) > 0.01);
+    assert!(((last_x - before) - (first_x - last_x)).abs() < 0.0002);
+}

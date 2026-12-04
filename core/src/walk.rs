@@ -39,6 +39,8 @@ pub struct WalkSettings {
     pub body_radius_m: f64,
     pub speed_m_s: f64,
     pub boost_m_s: f64,
+    /// Enable WASD travel at every height without changing map gestures.
+    pub air_navigation: bool,
     pub acceleration_m_s2: f64,
     pub braking_m_s2: f64,
     pub look_time_s: f64,
@@ -55,6 +57,7 @@ impl Default for WalkSettings {
             body_radius_m: 0.24,
             speed_m_s: 1.5,
             boost_m_s: 3.0,
+            air_navigation: false,
             acceleration_m_s2: 5.5,
             braking_m_s2: 8.,
             look_time_s: 0.085,
@@ -159,6 +162,7 @@ pub struct WalkController {
     settings: WalkSettings,
     foot: Option<Foot>,
     velocity: DVec2,
+    last_focus: Option<DVec2>,
     visual_support_z: Option<f64>,
     yaw_pending: f64,
     pitch_target: f64,
@@ -176,6 +180,7 @@ impl WalkController {
             settings,
             foot: None,
             velocity: DVec2::ZERO,
+            last_focus: None,
             visual_support_z: None,
             yaw_pending: 0.,
             pitch_target: 0.,
@@ -196,10 +201,40 @@ impl WalkController {
         self.foot = Some(first);
         self.visual_support_z = Some(first.position.z);
         self.velocity = DVec2::ZERO;
+        self.last_focus = None;
+        self.yaw_pending = 0.;
+        self.pitch = 0.;
+        self.pitch_target = 0.;
+        self.vignette = 0.;
         self.path = None;
         self.transit = None;
         self.progress = WalkProgress::Idle;
         Ok(())
+    }
+
+    /// Place the shared camera and physical body on authored dry/floor support
+    /// in one operation. An unsupported start leaves the actor untouched.
+    pub fn spawn_at(
+        &mut self,
+        world: &WalkWorld,
+        model: &CameraModel<'_>,
+        view: CameraPose,
+        viewport: Viewport,
+        limits: CameraLimits,
+        target: &WalkTarget,
+    ) -> Result<Option<CameraPose>> {
+        if world.place(target, self.settings.body_radius_m).is_none() {
+            return Ok(None);
+        }
+        let center = model.lng_lat(target.xy).context("spawn outside campus projection")?;
+        let pose = model.pose_at_clearance(
+            CameraPose { center, ..view },
+            viewport,
+            limits,
+            self.settings.eye_height_m,
+        )?;
+        self.place(world, target)?;
+        Ok(Some(pose))
     }
 
     pub fn current_surface(&self, world: &WalkWorld) -> Option<WalkSurface> {
@@ -711,6 +746,28 @@ impl WalkController {
         Some(DVec2::ZERO)
     }
 
+    fn navigation_speed(&self, clearance_m: f64, boost: bool) -> f64 {
+        let base = if boost { self.settings.boost_m_s } else { self.settings.speed_m_s };
+        if !self.settings.air_navigation {
+            return base;
+        }
+        // Smooth, monotonic and bounded: full walking precision at eye
+        // height, roughly 45 m/s at 500 m (before sprint multiplier).
+        let height = (clearance_m - self.settings.eye_height_m).max(0.);
+        (base * (1. + 0.06 * height * height / (height + 8.))).min(90.)
+    }
+
+    fn velocity_toward(&self, desired: DVec2, altitude: f64, boost: bool, dt: f64) -> DVec2 {
+        let rate = if desired.length() > self.velocity.length() {
+            self.settings.acceleration_m_s2
+        } else {
+            self.settings.braking_m_s2
+        };
+        let base = self.navigation_speed(self.settings.eye_height_m, boost);
+        let scale = self.navigation_speed(altitude, boost) / base;
+        self.velocity + (desired - self.velocity).clamp_length_max(rate * scale * dt)
+    }
+
     fn height(&self, model: &CameraModel<'_>, camera: &Camera, pose: CameraPose) -> f64 {
         // Derive the orbit height from zoom, then apply that physical clearance
         // over the active support, including a floor below exterior grade.
@@ -768,6 +825,15 @@ impl WalkController {
         );
         let dt = elapsed_s.min(MAX_FRAME_S);
         let radius = self.settings.body_radius_m;
+        let incoming = DVec2::from_array(model.local_xy(pose.center)
+            .context("invalid walking camera centre")?);
+        if self.last_focus.is_some_and(|last| last.distance(incoming) > 1e-5) {
+            self.foot = None;
+            self.visual_support_z = None;
+            self.velocity = DVec2::ZERO;
+            self.transit = None;
+            self.stop();
+        }
         let map_before = model.scene_camera(&pose, viewport)?;
         let previous_height = self.height(model, &map_before, pose);
         let prior_blend = self.foot.map_or(0., |_| {
@@ -808,15 +874,52 @@ impl WalkController {
                 .local_xy(pose.center)
                 .context("invalid walking camera centre")?,
         );
-        if self
-            .foot
-            .is_some_and(|foot| prior_blend == 0. && foot.xy().distance(map_xy) > 0.20)
-        {
+        // The yielded pose already follows the foot. A host's independently
+        // changed centre (jump or flight sample) cannot inherit the old
+        // stance and pull its requested camera back through a building.
+        if self.foot.is_some_and(|foot| foot.xy().distance(map_xy) > 0.20) {
             self.foot = None;
             self.visual_support_z = None;
+            self.velocity = DVec2::ZERO;
+            self.transit = None;
             self.stop();
         }
-        let basis_camera = model.scene_camera(&pose, viewport)?;
+        let mut basis_camera = model.scene_camera(&pose, viewport)?;
+        let mut travel = DVec2::from_array(frame.travel_axis);
+        if !travel.is_finite() || !self.settings.air_navigation {
+            travel = DVec2::ZERO;
+        }
+        travel = travel.clamp_length_max(1.);
+        let altitude = self.height(model, &basis_camera, pose);
+        let airborne = self.settings.air_navigation && altitude >= self.settings.map_height_m;
+        if airborne {
+            let rot = DQuat::from_array(basis_camera.quaternion.map(f64::from));
+            let right = (rot * DVec3::X).truncate().normalize_or_zero();
+            let desired = (travel.x * right + travel.y * right.perp())
+                * self.navigation_speed(altitude, frame.walk.boost);
+            let steps = (dt / FIXED_LIMIT).ceil() as usize;
+            let mut cursor = map_xy;
+            for _ in 0..steps {
+                let step = dt / steps as f64;
+                let requested = self.velocity_toward(desired, altitude, frame.walk.boost, step);
+                let next = cursor + requested * step;
+                if model.ground_height_local(next.to_array()).is_none() {
+                    self.velocity = DVec2::ZERO;
+                    break;
+                }
+                cursor = next;
+                self.velocity = requested;
+            }
+            if cursor != map_xy {
+                pose.center = model.lng_lat(cursor.to_array())
+                    .context("air navigation left campus projection")?;
+                basis_camera = model.scene_camera(&pose, viewport)?;
+            }
+            self.foot = None;
+            self.visual_support_z = None;
+            self.transit = None;
+            self.stop();
+        }
         let mut weight = first_person_weight_from_height(
             self.height(model, &basis_camera, pose),
             self.settings.eye_height_m,
@@ -881,12 +984,19 @@ impl WalkController {
             );
             let right = (rot * DVec3::X).truncate().normalize_or_zero();
             let forward = right.perp();
-            let held = right * manual.x + forward * manual.y;
-            let speed = if walk.boost {
-                self.settings.boost_m_s
+            // The recognizer's near-ground walk already includes WASD.
+            // Select the unweighted intent only when it is stronger; don't
+            // add it again and accelerate diagonally.
+            let manual = if travel.length_squared() > manual.length_squared() {
+                travel
             } else {
-                self.settings.speed_m_s
+                manual
             };
+            let held = right * manual.x + forward * manual.y;
+            let speed = self.navigation_speed(
+                if self.settings.air_navigation { altitude } else { self.settings.eye_height_m },
+                walk.boost,
+            );
             let steps = (dt / FIXED_LIMIT).ceil() as usize;
             for _ in 0..steps {
                 let dt = dt / steps as f64;
@@ -904,13 +1014,7 @@ impl WalkController {
                 } else {
                     held * speed
                 };
-                let rate = if desired.length() > self.velocity.length() {
-                    self.settings.acceleration_m_s2
-                } else {
-                    self.settings.braking_m_s2
-                };
-                let requested =
-                    self.velocity + (desired - self.velocity).clamp_length_max(rate * dt);
+                let requested = self.velocity_toward(desired, altitude, walk.boost, dt);
                 let next = self.move_foot(world, current, requested * dt);
                 let displacement = next.xy() - current.xy();
                 self.velocity = displacement / dt;
@@ -937,7 +1041,9 @@ impl WalkController {
                 }
             }
         } else {
-            self.velocity = DVec2::ZERO;
+            if !airborne {
+                self.velocity = DVec2::ZERO;
+            }
             self.yaw_pending = 0.;
         }
 
@@ -951,20 +1057,24 @@ impl WalkController {
                 Some(old + (foot.position.z - old) * (1. - (-dt / 0.055).exp()));
         }
         let camera = self.camera(world, model, pose, viewport, foot)?;
-        let height = foot.map_or(self.settings.map_height_m, |foot| {
-            f64::from(camera.position[2]) - self.visual_support_z.unwrap_or(foot.position.z)
-        });
-        let weight = first_person_weight_from_height(
-            height,
-            self.settings.eye_height_m,
-            self.settings.map_height_m,
+        let height = foot.map_or_else(
+            || self.height(model, &camera, pose),
+            |foot| f64::from(camera.position[2]) - self.visual_support_z.unwrap_or(foot.position.z),
         );
+        let weight = foot.map_or(0., |_| {
+            first_person_weight_from_height(
+                self.height(model, &basis_camera, pose),
+                self.settings.eye_height_m,
+                self.settings.map_height_m,
+            )
+        });
         let speed = self.velocity.length();
         let fast = ((speed - self.settings.speed_m_s)
             / (self.settings.boost_m_s - self.settings.speed_m_s).max(0.01))
         .clamp(0., 1.);
         let vignette = VIGNETTE_MAX * weight * fast;
         self.vignette += (vignette - self.vignette) * (1. - (-dt / 0.15).exp());
+        self.last_focus = model.local_xy(pose.center).map(DVec2::from_array);
         Ok(WalkFrame {
             camera,
             pose,
@@ -980,17 +1090,18 @@ impl WalkController {
 
     fn camera(
         &self,
-        _world: &WalkWorld,
+        world: &WalkWorld,
         model: &CameraModel<'_>,
         pose: CameraPose,
         viewport: Viewport,
         foot: Option<Foot>,
     ) -> Result<Camera> {
-        self.camera_with_support(model, pose, viewport, foot, self.visual_support_z)
+        self.camera_with_support(world, model, pose, viewport, foot, self.visual_support_z)
     }
 
     fn camera_with_support(
         &self,
+        world: &WalkWorld,
         model: &CameraModel<'_>,
         pose: CameraPose,
         viewport: Viewport,
@@ -1013,6 +1124,7 @@ impl WalkController {
                     .to_array()
                     .map(|v| v as f32);
             }
+            Self::terrain_clearance(model, &mut view, self.settings.eye_height_m);
             return Ok(view);
         };
         let surface = visual_support_z.unwrap_or(foot.position.z);
@@ -1024,8 +1136,10 @@ impl WalkController {
         let orbital = DQuat::from_array(view.quaternion.map(f64::from)).normalize();
         let facing = orbital * DQuat::from_rotation_x((90. + self.pitch - pose.pitch).to_radians());
         let orbit_xy = origin.truncate().lerp(foot.xy(), w);
+        let datum = model.ground_height(pose.center).unwrap_or(0.);
+        let blended_surface = datum + (surface - datum) * w;
         view.position = orbit_xy
-            .extend(surface + height)
+            .extend(blended_surface + height)
             .to_array()
             .map(|v| v as f32);
         view.quaternion = orbital
@@ -1036,7 +1150,19 @@ impl WalkController {
         view.fov_v_deg =
             (f64::from(view.fov_v_deg) * (1. - w) + self.settings.field_of_view_deg * w) as f32;
         view.center_offset = view.center_offset.map(|x| x * (1. - w as f32));
+        if matches!(world.label(foot.layer), WalkSurface::Outdoors) {
+            Self::terrain_clearance(model, &mut view, self.settings.eye_height_m);
+        }
         view.check()?;
         Ok(view)
     }
+    // At oblique angles the lens is not above its ground anchor. Sample its
+    // true XY against the packed terrain, including the uphill case.
+    fn terrain_clearance(model: &CameraModel<'_>, view: &mut Camera, clearance: f64) {
+        let [x, y, z] = view.position;
+        if let Some(ground) = model.ground_height_local([x.into(), y.into()]) {
+            view.position[2] = z.max((ground + clearance) as f32);
+        }
+    }
+
 }

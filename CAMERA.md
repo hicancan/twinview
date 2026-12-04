@@ -22,6 +22,12 @@ diagnostic demo keeps its own controls by opting out with `interactive:false`.
   explicit duration always takes precedence. The shortest bearing arc is
   used. `stop()` interrupts at the current view. `setCamera` is a direct
   setter for host-controlled poses, with no animation, queue, or fetch.
+- `jumpTo`, `easeTo`, and `flyTo` accept `heightAboveGroundM` instead
+  of `zoom`. This is the eye's vertical clearance above packed terrain
+  at the destination's **center**, not the height at the offset lens XY.
+  `cameraAtHeight(height, update)` resolves the same exact pose without
+  moving. Missing ground and heights outside host zoom limits reject
+  before changing the camera; the existing zoom and animation API is unchanged.
 - Point-focus padding moves the optical center and is persistent on
   `jumpTo/easeTo/flyTo`; pass `padding:0` to reset. `cameraForBounds` computes a
   camera without moving the current view. It fits the ground surface inside
@@ -48,8 +54,10 @@ diagnostic demo keeps its own controls by opting out with `interactive:false`.
   coast when released with recent motion. `steer(turn,lean)` is a direct
   bearing/pitch delta in degrees for the host's orientation control.
 
-The existing product consumer in `src/campus/map/scene.ts` uses 13.5..21 zoom and
-0..72 pitch, capped to 44° for specific floor operations. Its floor and route
+The shared orbit supports 0..85°; the continuous walking view reaches horizontal
+and can look up at eye height. Consumers can still pass stricter limits for
+map panels. The existing product consumer in `src/campus/map/scene.ts` uses
+13.5..21 zoom and 0..72 pitch, capped to 44° for specific floor operations. Its floor and route
 fit calls use asymmetric sheet padding; point focus uses persistent padding.
 The supplied durations map directly: 1,050 ms with curve 1.3 for floors,
 900 ms for point focus, 1,000 ms for routes, 800 ms for north/pitch reset,

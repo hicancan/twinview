@@ -22,7 +22,7 @@ export function gamepadSample(pad) {
   return {type:'controller',moveAxis:[axes(x),-axes(y)],lookAxis:[axes(r),-axes(s)],boost:!!pad.buttons[10]?.pressed};
 }
 
-export function bindCameraInput(canvas, recognizer, {read,apply,interrupt,end,click,walkInput,walkWeight,walkActive},
+export function bindCameraInput(canvas, recognizer, {read,apply,interrupt,end,click,walkInput,walkWeight,walkActive,airNavigation},
   {interactive=true, now=()=>performance.now(), report=error=>console.error(error)}={}) {
   const doc=canvas.ownerDocument, owner=doc.defaultView ?? window;
   const events=new AbortController(), opts={signal:events.signal}, captured=new Set(), originals=new Map();
@@ -109,7 +109,7 @@ export function bindCameraInput(canvas, recognizer, {read,apply,interrupt,end,cl
     }
     // Don't consume text keys at map height, or prevent floor/browser actions
     // elsewhere on the page. Hold Shift without trapping its key events.
-    if (pressed && (code.startsWith('Arrow')||zoom||((walkWeight?.() ?? heightSource?.() ?? 0)>0 && !code.startsWith('Shift')))) {
+    if (pressed && (code.startsWith('Arrow')||zoom||(airNavigation?.() && /^Key[WASD]$/.test(code))||((walkWeight?.() ?? heightSource?.() ?? 0)>0 && !code.startsWith('Shift')))) {
       e.preventDefault();
     }
     push({type:'key',key:code,pressed},clock(e),e.isTrusted!==false || !pressed);
@@ -226,7 +226,7 @@ export function bindCameraInput(canvas, recognizer, {read,apply,interrupt,end,cl
       let weight=0;
       try {weight=walkWeight?.() ?? heightSource?.() ?? 0;} catch (e) {report(e);}
       const value=JSON.parse(recognizer.frame(Math.max(1,width),Math.max(1,height),bearing,Number.isFinite(weight)?weight:0,time));
-      if(value.interrupted)interrupt();
+      if(value.interrupted || (airNavigation?.() && value.travelAxis?.some(x=>x!==0)))interrupt();
       const currentGeneration=generation;
       const consumed = walkInput?.(value) ?? false;
       for(const action of value.map) {

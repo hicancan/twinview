@@ -152,6 +152,49 @@ try {
       assert.equal(receipt.backend,backend);
       assert.ok(Math.abs(receipt.eye-1.6)<0.01);
       await writeFile(path.join(out,backend+'.json'),JSON.stringify(receipt,null,2)+'\n');
+      if (process.env.CAMERA_AXIS_REPLAY === '1') {
+        const gate = [118.92619343211851,32.10846553148711], library = [118.9267673,32.1135191];
+        const spawn = await evaluate(`(async()=>{
+          window.walk.dispose();
+          const canvas=document.querySelector('canvas'), next=canvas.cloneNode();
+          canvas.replaceWith(next);
+          const [{attach}, entities, model, network] = await Promise.all([
+            import('/twinview.js'),fetch('/entities.json').then(r=>r.json()),
+            fetch('/model.json').then(r=>r.json()),fetch('/network.json').then(r=>r.json()),
+          ]);
+          const r=await attach(next,{manifestUrl:'/manifest.json',packUrl:'/twin.pack',interactive:false,
+            camera:{pitch:83,bearing:0},walkWorld:{entities,model,network,settings:{airNavigation:true}},
+            spawn:{position:${JSON.stringify(gate)},level:0}});
+          window.walk=r;
+          window.axis={stats:null};r.onFrame(x=>{window.axis.stats=x;});
+          return {camera:r.getCamera(),state:r.getWalkState()};
+        })()`);
+        assert.equal(spawn.camera.pitch,83);
+        assert.ok(spawn.state?.footM && Math.abs(spawn.state.eyeOverSupportM-1.6)<1e-5);
+        const saveShot=async name=>{
+          const png=await cdp('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});
+          await writeFile(path.join(out,`${backend}-${name}.png`),Buffer.from(png.data,'base64'));
+        };
+        await saveShot('gate');
+        const flight = await evaluate(`(async()=>{
+          const r=window.walk, center=${JSON.stringify(library)}, heights=[];
+          const off=r.onWalk(s=>heights.push(s.eyeOverSupportM));
+          await new Promise(resolve=>{
+            const unbind=r.on('moveend',()=>{unbind();resolve();});
+            r.flyTo({center,pitch:0,heightAboveGroundM:500,duration:2400,essential:true});
+          });
+          await new Promise(requestAnimationFrame);
+          off();
+          return {pose:r.getCamera(),height:r.getWalkState().eyeOverSupportM,
+            sampledFrames:heights.length, peak:Math.max(...heights),stats:window.axis.stats};
+        })()`);
+        assert.deepEqual(flight.pose.center,library);
+        assert.ok(Math.abs(flight.height-500)<0.0001 && flight.sampledFrames>5);
+        assert.equal(flight.stats.backend,backend);
+        assert.equal(flight.stats.error,null);
+        await saveShot('library-500');
+        await writeFile(path.join(out,`${backend}-axis.json`),JSON.stringify({spawn,flight},null,2)+'\n');
+      }
       console.log(backend,receipt);
       await evaluate('window.walk.dispose()');
     } finally {
