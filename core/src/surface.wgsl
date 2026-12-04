@@ -10,7 +10,8 @@ struct Palette {entries:array<Material,64>}
 @group(0) @binding(7) var entity_flags:texture_2d<u32>;
 @group(0) @binding(8) var ground_bake:texture_2d<f32>;
 fn ground_ambient(p:vec3<f32>, normal_up:f32)->f32 {
-    if frame.ground_bake_grade.z<.5 || normal_up<=.55 {return 1.;}
+    let day=daylight(frame.sun.z);
+    if frame.ground_bake_grade.z<.5 || normal_up<=.55 || day<=0. {return 1.;}
     let uv=(p.xy-frame.ground_bake_mapping.xy)*frame.ground_bake_mapping.zw;
     if any(uv<=vec2<f32>(0.)) || any(uv>=vec2<f32>(1.)) {return 1.;}
     let baked=textureSampleLevel(ground_bake,lamp_sampler,uv,0.).rg;
@@ -19,7 +20,7 @@ fn ground_ambient(p:vec3<f32>, normal_up:f32)->f32 {
     let edge=min(uv,vec2<f32>(1.)-uv)*cells;
     let padding=smoothstep(0.,2.,min(edge.x,edge.y));
     let near_grade=1.-smoothstep(.45,1.5,abs(p.z-receiver_z));
-    let weight=padding*near_grade*smoothstep(.55,.85,normal_up);
+    let weight=day*padding*near_grade*smoothstep(.55,.85,normal_up);
     // A baked sky mask attenuates diffuse ambient; the direct cascades stay live.
     return 1.-.65*(1.-baked.r)*weight;
 }

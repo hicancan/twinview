@@ -160,6 +160,6 @@ collision surface and does not replace the time-varying direct-sun cascades.
   Constant receiver grade encodes as 0.
 
 Runtime interpolates both channels and feathers at the boundary, near-ground
-height and upward normal. Far from the ground (for example on roofs) the field
-is neutral. The maximum real texture is 32,768 bytes and the uncompressed
+height and upward normal. Far from the ground (for example on roofs) and
+at full night the field is neutral. The maximum real texture is 32,768 bytes and the uncompressed
 hex payload is at most 65,536 bytes, excluding fixed descriptor overhead.
