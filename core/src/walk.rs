@@ -1149,6 +1149,7 @@ impl WalkController {
             .map(|v| v as f32);
         view.fov_v_deg =
             (f64::from(view.fov_v_deg) * (1. - w) + self.settings.field_of_view_deg * w) as f32;
+        view.far_m = Camera::DEFAULT_FAR_M + (view.far_m - Camera::DEFAULT_FAR_M) * (1. - w as f32);
         view.center_offset = view.center_offset.map(|x| x * (1. - w as f32));
         if foot.layer == 0 && w < 1. {
             // A partially orbital lens is not over the foot. Blend its

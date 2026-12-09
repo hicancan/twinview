@@ -52,6 +52,7 @@ pub struct View {
 impl View {
     fn camera(&self, width: u32, height: u32) -> Result<Camera> {
         let camera = Camera {
+            far_m: Camera::DEFAULT_FAR_M,
             position: self.position,
             quaternion: self.quaternion,
             fov_v_deg: self.fov_v_deg,

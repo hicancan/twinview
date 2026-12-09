@@ -209,6 +209,7 @@ mod tests {
 
     fn camera(height: u32) -> Camera {
         Camera {
+            far_m: Camera::DEFAULT_FAR_M,
             position: [0.; 3],
             quaternion: [0., 0., 0., 1.],
             width: height * 2,

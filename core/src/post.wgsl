@@ -10,7 +10,7 @@ struct V {@builtin(position)p:vec4<f32>, @location(0) uv:vec2<f32>}
     return V(vec4<f32>(xy*2.-1.,0.,1.),vec2<f32>(xy.x,1.-xy.y));
 }
 fn depth(s:vec4<f32>)->f32 {
-    return exp2((s.b*255.*256.+s.a*255.)/65534.*13.)-1.;
+    return exp2((s.b*255.*256.+s.a*255.)/65534.*f.depth_encoding.x)-1.;
 }
 fn oct_decode(uv:vec2<f32>)->vec3<f32> {
     let xy=uv*2.-1.;

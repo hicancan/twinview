@@ -115,6 +115,32 @@ fn terrain_intersection_handles_negative_grade_water_and_no_ground() {
 }
 
 #[test]
+fn zoomed_out_map_draws_and_picks_ground_beyond_the_walking_lens() {
+    let terrain = Terrain::from_triangles([
+        [[-5000., -5000., 0.], [5000., -5000., 0.], [5000., 5000., 0.]],
+        [[-5000., -5000., 0.], [5000., 5000., 0.], [-5000., 5000., 0.]],
+    ]);
+    let model = CameraModel::new(ORIGIN, &terrain).unwrap();
+    let mut view = pose(&model);
+    view.zoom = 13.5;
+    for (pitch, height, screen_y) in [(52., 655, 0.3), (0., 891, 0.5)] {
+        view.pitch = pitch;
+        let viewport = Viewport::pixels(900, height);
+        let camera = model.scene_camera(&view, viewport).unwrap();
+        let x = viewport.width / 2.;
+        let y = viewport.height * screen_y;
+        let hit = model.unproject(&camera, viewport, [x, y], None).unwrap();
+        let projected = model.project(&camera, viewport, hit).unwrap();
+        assert!(projected.depth_m > 6000.);
+        close(projected.x, x, 0.001);
+        close(projected.y, y, 0.001);
+        let [east, north] = model.local_xy([hit[0], hit[1]]).unwrap();
+        let clip = camera.vp() * Vec4::new(east as f32, north as f32, hit[2] as f32, 1.);
+        assert!((0. ..=1.).contains(&(clip.z / clip.w)));
+    }
+}
+
+#[test]
 fn real_surface_anchor_survives_combined_pan_zoom_and_rotation() {
     let surface = sloped_terrain();
     let model = CameraModel::new(ORIGIN, &surface).unwrap();

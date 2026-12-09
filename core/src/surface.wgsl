@@ -225,7 +225,7 @@ fn room_appearance(base:vec3<f32>,code:f32,emission:f32,day:f32)->vec3<f32> {
  if bulb {color+=lamps_on(frame.sun.z)*vec3<f32>(5.7,2.8,.82);}
 
  color=building_fade(room_appearance(color,i.features.x,m.extra.y,day),i.features.y,day,shadow);
- let depth=clamp(log2(1.+distance(frame.eye.xyz,i.p))/13.,0.,1.);let dd=round(depth*65534.);
+ let depth=clamp(log2(1.+distance(frame.eye.xyz,i.p))/frame.depth_encoding.x,0.,1.);let dd=round(depth*65534.);
  // Reflective kinds retain their categories. Opaque subtypes drive only the
  // low-light tone rails; daylight coverage, depth and AA tests still see 1 bit.
  var category=select(select(1.0,0.75,kind==7u),0.60,kind==9u);

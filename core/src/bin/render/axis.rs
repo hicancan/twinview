@@ -160,6 +160,7 @@ impl Plan {
             let rotation = Quat::from_mat3(&Mat3::from_cols(right, up, -forward)).normalize();
             let height_agl_m = 1.68 + (500. - 1.68) * climb;
             let pose = Camera {
+                far_m: Camera::DEFAULT_FAR_M,
                 position: [p.x as f32, p.y as f32, ground_m as f32 + height_agl_m],
                 quaternion: rotation.to_array(),
                 fov_v_deg: 71.,

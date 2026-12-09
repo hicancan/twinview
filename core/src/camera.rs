@@ -197,6 +197,7 @@ struct Lens {
     center: DVec2,
     pixels: DVec2,
     near: f64,
+    far: f64,
 }
 impl Lens {
     fn new(camera: &Camera, viewport: Viewport) -> Self {
@@ -212,12 +213,13 @@ impl Lens {
             ),
             pixels: DVec2::new(viewport.width / aspect, viewport.height) * focal * 0.5,
             near: f64::from(camera.near_m()),
+            far: f64::from(camera.far_m),
         }
     }
-    fn project(self, point: DVec3, near: f64, far: f64) -> Option<ProjectedPoint> {
+    fn project(self, point: DVec3) -> Option<ProjectedPoint> {
         let view = self.rotation.conjugate() * (point - self.eye);
         let depth = -view.z;
-        if !(depth >= near && depth <= far) {
+        if !(depth >= self.near && depth <= self.far) {
             return None;
         }
         let [x, y] = (self.center + self.pixels * DVec2::new(view.x, -view.y) / depth).to_array();
@@ -329,6 +331,9 @@ impl<'s> CameraModel<'s> {
             position: eye.to_array().map(|v| v as f32),
             quaternion: rotation.to_array().map(|v| v as f32),
             fov_v_deg: (2. * HALF_FOV_TAN.atan()).to_degrees() as f32,
+            // Keep the regional reach ahead of the map focus. Orbiting backwards adds the
+            // eye-to-focus distance, even when that distance alone exceeds six kilometres.
+            far_m: Camera::DEFAULT_FAR_M + radius as f32,
             width: viewport.render_width,
             height: viewport.render_height,
             center_offset: [
@@ -349,18 +354,14 @@ impl<'s> CameraModel<'s> {
             return None;
         }
         let [x, y] = self.local_xy([lng, lat])?;
-        Lens::new(camera, viewport).project(
-            DVec3::new(x, y, z),
-            f64::from(camera.near_m()),
-            f64::from(Camera::FAR_M),
-        )
+        Lens::new(camera, viewport).project(DVec3::new(x, y, z))
     }
     fn on_surface(&self, lens: Lens, point: DVec2) -> Option<DVec3> {
         self.terrain.intersect(
             lens.eye,
             lens.direction(point),
             lens.near,
-            f64::from(Camera::FAR_M),
+            lens.far,
         )
     }
     /// World-space camera ray for a logical canvas pixel.
@@ -388,7 +389,7 @@ impl<'s> CameraModel<'s> {
             None => self.on_surface(lens, point)?,
             Some(z) if z.is_finite() => {
                 let p = lens.plane(point, z)?;
-                lens.project(p, lens.near, f64::from(Camera::FAR_M))?;
+                lens.project(p)?;
                 p
             }
             _ => return None,
@@ -422,7 +423,7 @@ impl<'s> CameraModel<'s> {
                 ..*to
             };
             let lens = Lens::new(&self.scene_camera(&pose, viewport).ok()?, viewport);
-            let p = lens.project(hit, lens.near, f64::from(Camera::FAR_M))?;
+            let p = lens.project(hit)?;
             Some((pose, DVec2::new(p.x, p.y) - points[1]))
         };
         let step = (max_move * 0.0002).clamp(0.02, 0.5);
@@ -514,7 +515,7 @@ impl<'s> CameraModel<'s> {
                 let mut lo = DVec2::splat(f64::INFINITY);
                 let mut hi = -lo;
                 for p in &ground {
-                    let p = lens.project(*p, MIN_FIT_DEPTH, f64::INFINITY)?;
+                    let p = Lens { near: MIN_FIT_DEPTH, far: f64::INFINITY, ..lens }.project(*p)?;
                     let p = DVec2::new(p.x, p.y);
                     lo = lo.min(p);
                     hi = hi.max(p);

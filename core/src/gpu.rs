@@ -43,6 +43,7 @@ struct Frame {
     lamp_mapping: [f32; 4],
     ground_bake_mapping: [f32; 4],
     ground_bake_grade: [f32; 4],
+    depth_encoding: [f32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -1363,6 +1364,7 @@ impl Renderer {
                 lamp_mapping: self.lamp_mapping,
                 ground_bake_mapping: self.ground_bake_mapping,
                 ground_bake_grade: self.ground_bake_grade,
+                depth_encoding: [cam.depth_log2(), 0., 0., 0.],
                 screen: [
                     self.width as f32,
                     self.height as f32,

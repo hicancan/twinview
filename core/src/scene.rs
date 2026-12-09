@@ -176,6 +176,9 @@ pub struct Camera {
     pub position: [f32; 3],
     pub quaternion: [f32; 4],
     pub fov_v_deg: f32,
+    /// Forward depth, shared by drawing, culling and screen-space picking.
+    #[serde(default = "default_far_m")]
+    pub far_m: f32,
     pub width: u32,
     pub height: u32,
     /// Normalized half-viewport offsets, positive right/down. Archived cameras omit it.
@@ -185,9 +188,12 @@ pub struct Camera {
 fn zero_offset(offset: &[f32; 2]) -> bool {
     *offset == [0., 0.]
 }
+fn default_far_m() -> f32 {
+    Camera::DEFAULT_FAR_M
+}
 impl Camera {
     pub const NEAR_M: f32 = 0.5;
-    pub const FAR_M: f32 = 6000.;
+    pub const DEFAULT_FAR_M: f32 = 6000.;
     /// Depth is reversed: the near plane is 1 and the far plane 0, so a float buffer keeps the same relative
     /// precision at every distance and ground layers a couple of centimetres apart never fight, even far away.
     pub const NEAR_DEPTH: f32 = 1.;
@@ -200,6 +206,8 @@ impl Camera {
                 && self.height <= 16384
                 && self.fov_v_deg > 1.
                 && self.fov_v_deg < 179.
+                && self.far_m.is_finite()
+                && self.far_m > self.near_m()
                 && self.center_offset.iter().all(|v| v.abs() <= 1.)
                 && self
                     .position
@@ -218,12 +226,20 @@ impl Camera {
         Self::NEAR_M + (0.075 - Self::NEAR_M) * t * t * (3. - 2. * t)
     }
 
+    pub(crate) fn depth_log2(&self) -> f32 {
+        // The resolve stores distance along each ray. Corners travel farther than the forward depth.
+        let tan_y = (self.fov_v_deg.to_radians() * 0.5).tan();
+        let x = tan_y * self.width as f32 / self.height as f32 * (1. + self.center_offset[0].abs());
+        let y = tan_y * (1. + self.center_offset[1].abs());
+        (1. + self.far_m * (1. + x * x + y * y).sqrt()).log2().max(13.)
+    }
+
     pub fn vp(&self) -> Mat4 {
         // Swapping the planes of the ordinary projection maps the near plane to depth 1 and the far one to 0.
         let mut projection = Mat4::perspective_rh(
             self.fov_v_deg.to_radians(),
             self.width as f32 / self.height as f32,
-            Self::FAR_M,
+            self.far_m,
             self.near_m(),
         );
         projection.z_axis.x = -self.center_offset[0];
@@ -241,6 +257,7 @@ impl Camera {
                 .normalize()
                 .to_array(),
             fov_v_deg: 50.,
+            far_m: Self::DEFAULT_FAR_M,
             center_offset: [0., 0.],
             width: w,
             height: h,

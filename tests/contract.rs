@@ -418,6 +418,7 @@ fn real_roof_anchors_land_on_rendered_meshed_roofs() {
     for (j, &id) in ids.iter().enumerate() {
         let [x, y, z] = scene.building_top(id, 1.).unwrap();
         let cam = Camera {
+            far_m: Camera::DEFAULT_FAR_M,
             position: [x, y, z + 140.], quaternion:[0.,0.,0.,1.],
             fov_v_deg: 40., width: 600, height: 600, center_offset: [0.,0.],
         };
