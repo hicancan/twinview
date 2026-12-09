@@ -1731,7 +1731,7 @@ checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 
 [[package]]
 name = "twinview"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -1754,7 +1754,7 @@ dependencies = [
 
 [[package]]
 name = "twinview-native"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "anyhow",
  "glam",
