@@ -1,6 +1,6 @@
 // Camera-to-world quaternion, local -Z forward and +Y up, matching the renderer.
 export function projection(camera, width, height) {
-  const {position: [ex, ey, ez], quaternion: q, fov_v_deg} = camera;
+  const {position: [ex, ey, ez], quaternion: q, fov_v_deg, far_m = 6000} = camera;
   const size = Math.hypot(...q), [x,y,z,w] = q.map(v => v / size);
   const right = [1-2*(y*y+z*z), 2*(x*y+z*w), 2*(x*z-y*w)];
   const up = [2*(x*y-z*w), 1-2*(x*x+z*z), 2*(y*z+x*w)];
@@ -11,7 +11,7 @@ export function projection(camera, width, height) {
   return ([px,py,pz]) => {
     const a = px-ex, b = py-ey, c = pz-ez;
     const depth = -(a*back[0]+b*back[1]+c*back[2]);
-    if (!(depth >= .5 && depth <= 6000)) return null;
+    if (!(depth >= .5 && depth <= far_m)) return null;
     return [width*(1+ox)/2 + (a*right[0]+b*right[1]+c*right[2])*xScale/depth,
       height*(1+oy)/2 - (a*up[0]+b*up[1]+c*up[2])*scale/depth, depth];
   };

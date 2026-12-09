@@ -105,6 +105,13 @@ test('quaternion projection agrees with camera right/up and hides what is behind
   const rolled = projection({...camera,quaternion:[0,0,Math.SQRT1_2,Math.SQRT1_2]},400,200)([1,0,-10]);
   assert.ok(Math.abs(rolled[0]-200)<1e-7 && Math.abs(rolled[1]-110)<1e-7);
 });
+test('browser overlays use the far depth of the rendered camera', () => {
+  const project = projection({
+    position:[0,0,0],quaternion:[0,0,0,1],fov_v_deg:90,far_m:14000,
+  },400,200);
+  assert.deepEqual(project([0,0,-8000]),[200,100,8000]);
+  assert.equal(project([0,0,-14001]),null);
+});
 test('single touch pans; two touches pinch, rotate and tilt without becoming a tap', () => {
   const view = {...START_VIEW,target:[...START_VIEW.target]};
   const initial = {...view,target:[...view.target]};
